@@ -1,0 +1,103 @@
+name: Package
+# The heavy half of a release of the angai line, on GitHub (张早 12-02, plan ②: build here, publish on homevm, no key leaves it).
+# Runs in the PUBLIC repository erqvs/angai-ci, which holds workflows only: kit/ci/workflows of product-shell, put there by
+# kit/release/ci.sh before each dispatch. The sources stay private: product-shell (main) and the line (branch `line`) are checked out
+# of erqvs/product-shell with SOURCE_KEY, a read-only deploy key of that repository, and nothing else uses it. workflow_dispatch only
+# (no pull-request trigger can reach the secret); nothing is printed of it. The artifacts are public: the client tree, unsigned.
+# One job per product × target runs `UNSIGNED=1 kit/build/package.sh`: the staged tree with its release record unsigned. It is
+# uploaded as the artifact tree-<id>-<target>: <Name>-<ver>-<target>.tree.tar (a tar keeps the execute bits), its .sha256, and
+# record.json (the unsigned record). homevm then runs kit/build/finish-package.sh on each: the record signed with the update key,
+# the macOS bundle signed ad hoc, the zip into dist as package.sh makes it. Dispatched by kit/release/ci.sh, which first pushes
+# product-shell's commit to main and the line's commit to the branch `line` of erqvs/product-shell.
+# The lock's packages are fetched from the public npm registry (replace-registry-host): the lock names homevm's mirror, and every
+# locked tarball is the same file there (integrity checked by npm).
+run-name: Package ${{ inputs.version }} (${{ inputs.products }} × ${{ inputs.targets }})
+on:
+  workflow_dispatch:
+    inputs:
+      platform_ref: { description: "product-shell commit (full sha, on main)", required: true }
+      line_ref: { description: "angai line commit (full sha, on branch line)", required: true }
+      version: { description: "the line's VERSION at line_ref", required: true }
+      products: { description: "product folders under the line, comma separated", default: ".,products/amecoai", required: true }
+      targets: { description: "targets, comma separated", default: "win-x64,mac-arm64", required: true }
+      shell: { description: "release of this repository with the shell binaries and SHA256SUMS (kit/release/ci.sh shell <dir>)", required: true }
+permissions: { contents: read }
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs: { include: "${{ steps.m.outputs.include }}" }
+    steps:
+      - id: m
+        env: { PRODUCTS: "${{ inputs.products }}", TARGETS: "${{ inputs.targets }}", REFS: "${{ inputs.platform_ref }} ${{ inputs.line_ref }}" }
+        run: |
+          python3 -I - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          ps = [p.strip() for p in os.environ["PRODUCTS"].split(",") if p.strip()]
+          ts = [t.strip() for t in os.environ["TARGETS"].split(",") if t.strip()]
+          ok = re.compile(r"^(\.|products/[a-z0-9][a-z0-9._-]*)$")
+          if not all(re.fullmatch(r"[0-9a-f]{40}", r) for r in os.environ["REFS"].split()):
+              raise SystemExit("platform_ref and line_ref must be full commit shas")
+          if not ps or not ts or not all(ok.match(p) for p in ps) or not set(ts) <= {"win-x64", "mac-arm64", "mac-x64", "linux-x64"}:
+              raise SystemExit(f"bad products {ps} or targets {ts}")
+          print("include=" + json.dumps([{"product": p, "target": t} for p in ps for t in ts]))
+          EOF
+
+  package:
+    needs: plan
+    strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      npm_config_registry: https://registry.npmjs.org/
+      npm_config_replace_registry_host: always
+      PRODUCT: "line/${{ matrix.product }}"
+      TARGET: "${{ matrix.target }}"
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.platform_ref }}", path: ps }
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.line_ref }}", path: line }
+      - name: The line is at the version asked for; its pins
+        id: pins
+        env: { VERSION: "${{ inputs.version }}" }
+        run: |
+          set -euo pipefail
+          [ "$(tr -d '[:space:]' < line/VERSION)" = "$VERSION" ] || { echo "::error::line VERSION is $(cat line/VERSION), not $VERSION"; exit 1; }
+          echo "node=$(python3 -I -c 'import json; print(json.load(open("line/pins.json"))["node"]["version"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with: { node-version: "${{ steps.pins.outputs.node }}" }
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cache
+          key: pkg-${{ matrix.target }}-${{ hashFiles('line/pins.json', 'line/dsh-lock.json', 'line/packaging/**', 'ps/lifecycle/src/product_lifecycle/**/*.json') }}
+          restore-keys: pkg-${{ matrix.target }}-
+      - name: The shell binaries, checked
+        env: { GH_TOKEN: "${{ github.token }}", SHELL_TAG: "${{ inputs.shell }}" }
+        run: |
+          set -euo pipefail
+          S=$RUNNER_TEMP/shell; mkdir -p "$S"
+          gh release download "$SHELL_TAG" -R "$GITHUB_REPOSITORY" -D "$S"
+          (cd "$S" && sha256sum -c SHA256SUMS) && chmod +x "$S/product-shell-mac-arm64"
+      - name: Package (unsigned)
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q "cryptography>=42"
+          UNSIGNED=1 PYBUILD="$RUNNER_TEMP/py/bin/python" CACHE="$RUNNER_TEMP/cache" STAGE="$RUNNER_TEMP/stage" \
+            SHELL_EXE="$RUNNER_TEMP/shell/product-shell-win-x64.exe" SHELL_BIN="$RUNNER_TEMP/shell/product-shell-mac-arm64" \
+            ps/kit/build/package.sh "$PRODUCT" "$TARGET"
+      - name: The staged tree as a tar, with its sha256 and unsigned record
+        id: out
+        run: |
+          set -euo pipefail
+          mf() { node ps/kit/build/manifest.mjs "$PRODUCT" "$@"; }
+          ID=$(mf get id) NAME=$(mf get name) VER=$(tr -d '[:space:]' < "$PRODUCT/VERSION")
+          case "$TARGET" in win-*) REC=$NAME-$VER/app/lifecycle/release.json ;; *) REC=$NAME-$VER/$NAME.app/Contents/Resources/app/lifecycle/release.json ;; esac
+          O=$RUNNER_TEMP/out; mkdir -p "$O"; T=$NAME-$VER-$TARGET.tree.tar
+          tar -C "$RUNNER_TEMP/stage" -cf "$O/$T" "$NAME-$VER"
+          (cd "$O" && sha256sum "$T" > "$T.sha256") && cp "$RUNNER_TEMP/stage/$REC" "$O/record.json"
+          echo "id=$ID" >> "$GITHUB_OUTPUT"
+          { echo "### $NAME $VER $TARGET"; echo; echo "- \`$T\` $(du -h "$O/$T" | cut -f1), sha256 \`$(cut -d' ' -f1 "$O/$T.sha256")\`"
+            python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); p=p.get("payload",p); print("- record: content_digest `%s`, builds %s" % (p.get("content_digest"), p.get("builds")))' "$O/record.json"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: "tree-${{ steps.out.outputs.id }}-${{ matrix.target }}", path: "${{ runner.temp }}/out/", retention-days: 1, if-no-files-found: error }

@@ -1,0 +1,120 @@
+name: Mac DMG
+# A released mac-arm64 portable zip as a drag-to-Applications disk image (张早 12-02): <Name>.app beside an Applications link, UDZO, HFS+.
+# The app is the zip's byte for byte, its signature as shipped: nothing is re-signed or notarized. Before the image is uploaded it is
+# mounted read-only and checked: its app's tree digest equals the zip's own entries (kit/release/app-digest.py), and
+# `codesign --verify --deep` says of it exactly what it says of the app unzipped. kit/release/mac-dmg.sh dispatches this, downloads
+# the artifact "dmg" (the image and its .sha256) and publishes it. probe: also open the app both ways a person gets it, quarantined
+# as a browser leaves a download, and keep what Gatekeeper did (screenshots, syspolicyd log, spctl) as the artifact "probe".
+# Runs in the public erqvs/angai-ci (workflows only, see package.yml); kit/release comes from the private erqvs/product-shell main
+# through the read-only deploy key SOURCE_KEY. The image is the released zip's app, public already.
+run-name: Mac DMG ${{ inputs.url }}
+on:
+  workflow_dispatch:
+    inputs:
+      url: { description: "public https URL of a released <Name>-<version>-mac-arm64.zip", required: true }
+      sha256: { description: "its sha256", required: true }
+      probe: { description: "also open it quarantined from the zip and from the image; record Gatekeeper's answer", type: boolean, default: false }
+      runner: { description: "runner image (macos-26 is short of capacity; hdiutil is the same on every one)", default: "macos-15", required: true }
+permissions: { contents: read }
+
+jobs:
+  dmg:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    env: { URL: "${{ inputs.url }}", SHA: "${{ inputs.sha256 }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: main, sparse-checkout: kit/release }
+      - name: Download the released zip and check its sha256
+        run: |
+          set -euo pipefail
+          file=${URL##*/}
+          [[ $URL == https://* && $SHA =~ ^[0-9a-f]{64}$ ]] || { echo "::error::url must be https://…, sha256 64 hex digits"; exit 1; }
+          [[ $file =~ ^([A-Za-z][A-Za-z0-9]*)-([0-9][0-9A-Za-z.]*)-mac-arm64\.zip$ ]] || { echo "::error::$file is not <Name>-<version>-mac-arm64.zip"; exit 1; }
+          W=$RUNNER_TEMP/w; mkdir -p "$W/in" "$W/out"
+          { echo "NAME=${BASH_REMATCH[1]}"; echo "VER=${BASH_REMATCH[2]}"; echo "W=$W"; echo "ZIP=$W/in/$file"; } >> "$GITHUB_ENV"
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 -o "$W/in/$file" "$URL"
+          (cd "$W/in" && echo "$SHA  $file" | shasum -a 256 -c -)
+          sw_vers
+      - name: Unzip, check the app is the zip's, lay out the volume, make the image
+        run: |
+          set -euo pipefail
+          D="python3 -I kit/release/app-digest.py"; APP=$NAME-$VER/$NAME.app
+          ditto -x -k "$ZIP" "$W/zip"
+          [ -d "$W/zip/$APP/Contents/MacOS" ] || { echo "::error::no $APP in the zip"; exit 1; }
+          $D "$ZIP" "$APP" | tee "$W/zip.digest"
+          $D "$W/zip/$APP" > "$W/unzipped.digest"
+          cmp -s "$W/zip.digest" "$W/unzipped.digest" || { echo "::error::ditto did not unpack the zip as it is"; diff <($D --list "$ZIP" "$APP") <($D --list "$W/zip/$APP") | head -20; exit 1; }
+          # the signature as shipped: what codesign says of the unzipped app is what it must say of the image's
+          set +e; codesign --verify --deep "$W/zip/$APP" > "$W/codesign.zip" 2>&1; echo "exit $?" >> "$W/codesign.zip"; set -e
+          sed -i '' "s|$W/zip/$APP|<app>|g" "$W/codesign.zip"; echo "codesign --verify --deep, the zip's app:"; cat "$W/codesign.zip"
+          mkdir "$W/vol"; mv "$W/zip/$APP" "$W/vol/$NAME.app"; ln -s /Applications "$W/vol/Applications"
+          echo "DMG=$W/out/$NAME-$VER-mac-arm64.dmg" >> "$GITHUB_ENV"; DMG=$W/out/$NAME-$VER-mac-arm64.dmg
+          for i in 1 2 3; do   # hdiutil on hosted runners now and then answers "Resource busy"
+            hdiutil create -volname "$NAME" -srcfolder "$W/vol" -format UDZO -imagekey zlib-level=9 -fs HFS+ -ov "$DMG" && break
+            [ "$i" = 3 ] && exit 1; sleep 15
+          done
+          ls -l "$DMG"
+      - name: Mount it read-only and check it
+        run: |
+          set -euo pipefail
+          D="python3 -I kit/release/app-digest.py"; M=$W/mnt; mkdir "$M"
+          hdiutil verify "$DMG"
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$M" "$DMG"
+          trap 'hdiutil detach "$M" || hdiutil detach -force "$M"' EXIT
+          ls -la "$M"; diskutil info "$M" | grep -E 'Volume Name|File System Personality|Read-Only Volume'
+          [ "$(ls "$M" | sort | tr '\n' ' ')" = "$(printf '%s\n' Applications "$NAME.app" | sort | tr '\n' ' ')" ] || { echo "::error::the volume holds more or less than $NAME.app and Applications"; exit 1; }
+          [ "$(readlink "$M/Applications")" = /Applications ] || { echo "::error::Applications is not a link to /Applications"; exit 1; }
+          $D "$M/$NAME.app" | tee "$W/dmg.digest"
+          cmp -s "$W/zip.digest" "$W/dmg.digest" || { echo "::error::the image's app is not the zip's"; diff <($D --list "$ZIP" "$NAME-$VER/$NAME.app") <($D --list "$M/$NAME.app") | head -20; exit 1; }
+          set +e; codesign --verify --deep "$M/$NAME.app" > "$W/codesign.dmg" 2>&1; echo "exit $?" >> "$W/codesign.dmg"; set -e
+          sed -i '' "s|$M/$NAME.app|<app>|g" "$W/codesign.dmg"; echo "codesign --verify --deep, the image's app:"; cat "$W/codesign.dmg"
+          cmp -s "$W/codesign.zip" "$W/codesign.dmg" || { echo "::error::codesign says something else of the image's app than of the zip's"; exit 1; }
+          echo "::notice::$NAME $VER: the image's app is the zip's ($(cut -d' ' -f2- "$W/dmg.digest")); codesign --verify --deep: $(tr '\n' ' ' < "$W/codesign.dmg")"
+          echo "## codesign -dvvv"; codesign -dvvv "$M/$NAME.app" 2>&1 | grep -vE '^(Hash|CandidateCDHash|CDHash)' || true
+          echo "## spctl --assess --type execute"; spctl --assess --type execute -vvv "$M/$NAME.app" 2>&1 || echo "exit $?"
+      - name: sha256
+        run: cd "$W/out" && shasum -a 256 "${DMG##*/}" | tee "${DMG##*/}.sha256"
+      - uses: actions/upload-artifact@v4
+        with: { name: dmg, path: "${{ env.W }}/out/", retention-days: 1, compression-level: 0, if-no-files-found: error }
+      - name: Gatekeeper probe (the zip unpacked in Downloads, the image's app dragged to Applications, both quarantined)
+        if: inputs.probe
+        timeout-minutes: 20
+        run: |
+          set +e
+          P=$W/probe; mkdir -p "$P"; Q="0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)"
+          { sw_vers; spctl --status; } > "$P/system.txt" 2>&1
+          # the zip as Archive Utility leaves it: every unpacked file carries the download's quarantine; run where it landed
+          cp "$ZIP" ~/Downloads/ && xattr -w com.apple.quarantine "$Q" ~/Downloads/"${ZIP##*/}"
+          ditto -x -k ~/Downloads/"${ZIP##*/}" ~/Downloads/probe-zip && xattr -r -w com.apple.quarantine "$Q" ~/Downloads/probe-zip
+          # the image: downloaded (quarantined), mounted, the app copied to /Applications (the copy takes the image's quarantine)
+          cp "$DMG" ~/Downloads/ && xattr -w com.apple.quarantine "$Q" ~/Downloads/"${DMG##*/}"
+          hdiutil attach -nobrowse -mountpoint /Volumes/probe ~/Downloads/"${DMG##*/}" > /dev/null
+          { echo "image mount: $(mount | grep /Volumes/probe)"; echo "mounted app xattr: $(xattr -p com.apple.quarantine "/Volumes/probe/$NAME.app" 2>&1)"; } >> "$P/system.txt"
+          ditto "/Volumes/probe/$NAME.app" "/Applications/$NAME.app"; hdiutil detach /Volumes/probe > /dev/null
+          echo "copied app xattr: $(xattr -p com.apple.quarantine "/Applications/$NAME.app" 2>&1)" >> "$P/system.txt"
+          # for comparison only (never uploaded as the image): the same app with its bundle signed ad hoc, quarantined the same way
+          ditto ~/Downloads/probe-zip/"$NAME-$VER/$NAME.app" ~/Downloads/probe-adhoc/"$NAME.app"
+          codesign --force --sign - ~/Downloads/probe-adhoc/"$NAME.app" > "$P/adhoc-sign.txt" 2>&1; echo "exit $?" >> "$P/adhoc-sign.txt"
+          xattr -r -w com.apple.quarantine "$Q" ~/Downloads/probe-adhoc
+          cat "$P/system.txt" "$P/adhoc-sign.txt"
+          bounded() { local s=$1; shift; "$@" & local p=$!; ( sleep "$s"; kill -9 "$p" 2> /dev/null ) & local k=$!; wait "$p"; local rc=$?; kill "$k" 2> /dev/null; return $rc; }
+          for c in "zip:$HOME/Downloads/probe-zip/$NAME-$VER/$NAME.app" "dmg:/Applications/$NAME.app" "adhoc:$HOME/Downloads/probe-adhoc/$NAME.app"; do
+            k=${c%%:*} a=${c#*:}
+            { echo "## codesign --verify --deep"; bounded 120 codesign --verify --deep "$a"; echo "exit $?"
+              echo "## spctl --assess --type execute"; bounded 120 spctl --assess --type execute -vvv "$a"; echo "exit $?"
+              echo "## syspolicy_check distribution"; bounded 120 syspolicy_check distribution "$a"; echo "exit $? (137: still running after 120 s)"; } > "$P/$k-assess.txt" 2>&1
+            since=$(date '+%Y-%m-%d %H:%M:%S')
+            ( open "$a"; echo "open exit $? at $(date '+%H:%M:%S')" ) > "$P/$k-open.txt" 2>&1 &   # as a double-click: it may wait on the prompt
+            sleep 20; bounded 30 screencapture -x "$P/$k.png" >> "$P/$k-open.txt" 2>&1 || echo "screencapture exit $?" >> "$P/$k-open.txt"
+            { echo "## running from the bundle:"; ps -axo pid=,comm= | awk -v a="$a/Contents/" 'index($2, a) == 1' | grep . || echo none; echo "## quarantine now: $(xattr -p com.apple.quarantine "$a" 2>&1)"; } >> "$P/$k-open.txt"
+            bounded 120 log show --start "$since" --style compact --predicate 'process == "syspolicyd" || process == "CoreServicesUIAgent" || subsystem == "com.apple.syspolicy"' > "$P/$k-syspolicy.log" 2>&1
+            ps -axo pid=,comm= | awk -v a="$a/Contents/" 'index($2, a) == 1 {print $1}' | xargs kill 2> /dev/null
+            killall CoreServicesUIAgent 2> /dev/null; sleep 5; killall open 2> /dev/null
+            echo "======== $k: $a"; cat "$P/$k-assess.txt" "$P/$k-open.txt"
+            grep -iE 'prompt|assess|reject|damaged|translocat|notar|adhoc|malware|allow|deny|block' "$P/$k-syspolicy.log" | cut -c1-400 | tail -30
+          done
+          true
+      - uses: actions/upload-artifact@v4
+        if: inputs.probe && always()
+        with: { name: probe, path: "${{ env.W }}/probe/", retention-days: 7 }
