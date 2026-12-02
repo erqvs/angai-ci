@@ -14,7 +14,7 @@ on:
       url: { description: "public https URL of a released <Name>-<version>-mac-arm64.zip", required: true }
       sha256: { description: "its sha256", required: true }
       probe: { description: "also open it quarantined from the zip and from the image; record Gatekeeper's answer", type: boolean, default: false }
-      runner: { description: "runner image (macos-26 is short of capacity; hdiutil is the same on every one)", default: "macos-15", required: true }
+      runner: { description: "runner image: hdiutil and codesign --verify are the same on every one. Intel by default: in this public repository no arm64 runner took the job in 25 minutes (12-02), an Intel one in 12 s. The probe opens the app: macos-15 (arm64)", default: "macos-15-intel", required: true }
 permissions: { contents: read }
 
 jobs:
