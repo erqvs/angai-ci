@@ -99,6 +99,6 @@ jobs:
           (cd "$O" && sha256sum "$T" > "$T.sha256") && cp "$RUNNER_TEMP/stage/$REC" "$O/record.json"
           echo "id=$ID" >> "$GITHUB_OUTPUT"
           { echo "### $NAME $VER $TARGET"; echo; echo "- \`$T\` $(du -h "$O/$T" | cut -f1), sha256 \`$(cut -d' ' -f1 "$O/$T.sha256")\`"
-            python3 -I -c 'import json,sys; p=json.load(open(sys.argv[1])); p=p.get("payload",p); print("- record: content_digest `%s`, builds %s" % (p.get("content_digest"), p.get("builds")))' "$O/record.json"; } >> "$GITHUB_STEP_SUMMARY"
+            python3 -I -c 'import hashlib,json,sys; p=json.load(open(sys.argv[1])); f=json.dumps(p["files"],sort_keys=True).encode(); print("- record: %d files (sha256 of the list `%s`), builds %s" % (len(p["files"]), hashlib.sha256(f).hexdigest()[:16], p["to"].get("builds")))' "$O/record.json"; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with: { name: "tree-${{ steps.out.outputs.id }}-${{ matrix.target }}", path: "${{ runner.temp }}/out/", retention-days: 1, if-no-files-found: error }
