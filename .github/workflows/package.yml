@@ -9,8 +9,9 @@ name: Package
 # record.json (the unsigned record). homevm then runs kit/build/finish-package.sh on each: the record signed with the update key,
 # the macOS bundle signed ad hoc, the zip into dist as package.sh makes it. Dispatched by kit/release/ci.sh, which first pushes
 # product-shell's commit to main and the line's commit to the branch `line` of erqvs/product-shell.
-# The lock's packages are fetched from the public npm registry (replace-registry-host): the lock names homevm's mirror, and every
-# locked tarball is the same file there (integrity checked by npm).
+# The lock's packages are fetched from the public npm registry (replace-registry-host npm.internal): the lock names homevm's mirror,
+# and every locked tarball is the same file there (integrity checked by npm). Only that host: "always" also turns the lock's
+# file:.dsh-patches/*.tgz entries into registry URLs (E404).
 run-name: Package ${{ inputs.version }} (${{ inputs.products }} × ${{ inputs.targets }})
 on:
   workflow_dispatch:
@@ -50,7 +51,7 @@ jobs:
     timeout-minutes: 60
     env:
       npm_config_registry: https://registry.npmjs.org/
-      npm_config_replace_registry_host: always
+      npm_config_replace_registry_host: npm.internal
       PRODUCT: "line/${{ matrix.product }}"
       TARGET: "${{ matrix.target }}"
     steps:
