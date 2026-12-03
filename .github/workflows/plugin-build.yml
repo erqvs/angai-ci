@@ -19,6 +19,7 @@ on:
       repo: { description: "owner/name of the private source repository", required: true }
       ref: { description: "full commit sha to build", required: true }
       targets: { description: "targets, comma separated", default: "linux-x64", required: true }
+      linux_runner: { description: "runner of the linux-x64 target: ubuntu-24.04 (glibc 2.39, default) or ubuntu-22.04 (glibc 2.35: the build hosts on Debian 12, glibc 2.36, can run what it builds)", default: "ubuntu-24.04" }
       ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
       dep1_id: { description: "key id of a first dependency repository (optional)", default: "" }
       dep1_repo: { description: "owner/name of the first dependency repository", default: "" }
@@ -40,6 +41,7 @@ jobs:
           IN_IDS: "${{ inputs.dep1_id }} ${{ inputs.dep2_id }}"
           IN_REFS: "${{ inputs.ref }} ${{ inputs.dep1_ref }} ${{ inputs.dep2_ref }}"
           IN_TARGETS: "${{ inputs.targets }}"
+          IN_LINUX: "${{ inputs.linux_runner }}"
         run: |
           python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, re
@@ -53,7 +55,9 @@ jobs:
           if not all(ident.match(i) for i in ids) or not all(repo.match(r) for r in repos) or not all(sha.match(r) for r in refs):
               raise SystemExit("bad id, repository or commit sha")
           # either spelling of a target is taken and handed to ci/build.sh as written ($TARGET): win-x64 / windows-x64, mac-arm64 / macos-arm64
-          runners = {"linux-x64": "ubuntu-24.04", "win-x64": "windows-2022", "windows-x64": "windows-2022",
+          if os.environ["IN_LINUX"] not in ("ubuntu-24.04", "ubuntu-22.04"):
+              raise SystemExit("linux_runner is ubuntu-24.04 or ubuntu-22.04")
+          runners = {"linux-x64": os.environ["IN_LINUX"], "win-x64": "windows-2022", "windows-x64": "windows-2022",
                      "mac-x64": "macos-15-intel", "macos-x64": "macos-15-intel", "mac-arm64": "macos-15-intel", "macos-arm64": "macos-15-intel"}
           ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
           if not ts or not set(ts) <= set(runners):
