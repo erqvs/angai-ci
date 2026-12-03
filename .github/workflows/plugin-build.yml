@@ -19,6 +19,7 @@ on:
       repo: { description: "owner/name of the private source repository", required: true }
       ref: { description: "full commit sha to build", required: true }
       targets: { description: "targets, comma separated", default: "linux-x64", required: true }
+      ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
       dep1_id: { description: "key id of a first dependency repository (optional)", default: "" }
       dep1_repo: { description: "owner/name of the first dependency repository", default: "" }
       dep1_ref: { description: "full commit sha of the first dependency", default: "" }
@@ -93,6 +94,7 @@ jobs:
         working-directory: src
         env:
           TARGET: "${{ matrix.target }}"
+          CI_RUN: "${{ inputs.ci_run }}"
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
         run: |
           set -euo pipefail
@@ -109,7 +111,7 @@ jobs:
           cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
           python3 -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
           import json, re, sys
-          meta = json.load(open(sys.argv[1]))
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
           ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
           weak = re.compile(r"^(MPL-2\.0|LGPL-.*|EPL-.*|CDDL-.*)$")
           strong = re.compile(r"^(A?GPL-.*)$")
@@ -126,7 +128,7 @@ jobs:
               rows.append({"name": p["name"], "version": p["version"], "license": p.get("license") or "UNKNOWN", "rank": best})
               if best == 3: bad.append(f'{p["name"]} {p["version"]} ({lic})')
               elif best >= 1: notable.append(f'{p["name"]} {p["version"]} ({lic})')
-          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w"), ensure_ascii=False, indent=1)
+          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
           print(f"{len(rows)} third-party crates; {len(notable)} not plainly MIT/Apache-style:")
           for n in notable: print("  ", n)
           if bad:
