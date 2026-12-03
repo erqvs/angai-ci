@@ -215,6 +215,12 @@ jobs:
                           return "macho", cpus
               return None
           checked, bad = 0, []
+          def managed(b):
+              """a .NET assembly (CLR header present): its machine field says i386 for AnyCPU code, so it is not native code of that CPU"""
+              o = struct.unpack_from("<I", b, 0x3c)[0]
+              magic = struct.unpack_from("<H", b, o + 24)[0]
+              at = o + 24 + (96 if magic == 0x10b else 112) + 14 * 8
+              return at + 8 <= len(b) and struct.unpack_from("<II", b, at)[1] != 0
           def look(label, head):
               global checked
               k = kind(head)
@@ -222,6 +228,12 @@ jobs:
                   return
               checked += 1
               fmt, cpus = k
+              if fmt == "pe" and os.environ.get("PYAPP") == "true" and cpus != [want[1]]:
+                  parts = label.replace("\\", "/").lower().split("/")
+                  # a Python app's packages carry .NET assemblies (pythonnet, pywebview) and a native helper per other CPU in an x86/ or arm64/
+                  # folder: neither runs as this target's code. The app's own executables and every other native file keep the rule.
+                  if managed(head) or ("site-packages" in parts and ("x86" in parts or "arm64" in parts)):
+                      return
               if fmt != want[0] or want[1] not in cpus or (len(cpus) != 1 and os.environ.get("PYAPP") != "true"):
                   bad.append(f"{label}: {fmt} cpu {[hex(c) for c in cpus]}, wanted {names[want]}")
           for root, _, files in os.walk("."):
