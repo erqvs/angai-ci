@@ -51,7 +51,9 @@ jobs:
               raise SystemExit("every repository needs its id, its owner/name and its full commit sha (or none for an unused dependency)")
           if not all(ident.match(i) for i in ids) or not all(repo.match(r) for r in repos) or not all(sha.match(r) for r in refs):
               raise SystemExit("bad id, repository or commit sha")
-          runners = {"linux-x64": "ubuntu-24.04", "win-x64": "windows-2022", "mac-x64": "macos-15-intel", "mac-arm64": "macos-15-intel"}
+          # either spelling of a target is taken and handed to ci/build.sh as written ($TARGET): win-x64 / windows-x64, mac-arm64 / macos-arm64
+          runners = {"linux-x64": "ubuntu-24.04", "win-x64": "windows-2022", "windows-x64": "windows-2022",
+                     "mac-x64": "macos-15-intel", "macos-x64": "macos-15-intel", "mac-arm64": "macos-15-intel", "macos-arm64": "macos-15-intel"}
           ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
           if not ts or not set(ts) <= set(runners):
               raise SystemExit(f"bad targets {ts}")
