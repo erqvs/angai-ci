@@ -21,6 +21,7 @@ on:
       targets: { description: "targets, comma separated", default: "linux-x64", required: true }
       linux_runner: { description: "runner of the linux-x64 target: ubuntu-24.04 (glibc 2.39, default) or ubuntu-22.04 (glibc 2.35: the build hosts on Debian 12, glibc 2.36, can run what it builds)", default: "ubuntu-24.04" }
       pyapp: { description: "true for a Python application packaged with PyInstaller: its ci/build.sh writes ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json); GPL/AGPL/PolyForm-Noncommercial stops the build; a fat (universal2) binary is allowed if it has the target CPU", default: "false" }
+      allow_license_pkgs: { description: "pyapp only: comma separated package names whose licence line is allowed to be exactly 'PolyForm-Noncommercial[-1.0.0] AND MIT' (a written or verified grant of the owner of the product; the list is given here, never read from the plugin's own repository). Any other package, or the same one with another licence, still stops the build", default: "" }
       python: { description: "Python version for ci/build.sh (actions/setup-python), empty: the runner's own", default: "" }
       node: { description: "Node version for ci/build.sh (actions/setup-node), empty: the runner's own", default: "" }
       ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
@@ -123,18 +124,23 @@ jobs:
       - name: "Dependency licenses (Python application): the list ci/build.sh wrote is checked; GPL/AGPL/PolyForm-Noncommercial stops the build"
         if: ${{ inputs.pyapp == 'true' }}
         working-directory: src
+        env: { ALLOW: "${{ inputs.allow_license_pkgs }}" }
         run: |
           set -euo pipefail
           [ -f ci/out/THIRD-PARTY-LICENSES.json ] || { echo "::error::a pyapp build must leave ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json)"; exit 1; }
           python3 -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
-          import json, re, sys
+          import json, os, re, sys
           rows = json.load(open(sys.argv[1], encoding="utf-8"))
+          norm = lambda n: re.sub(r"[-_.]+", "-", n.strip().lower())
+          allowed = {norm(x) for x in os.environ.get("ALLOW", "").split(",") if x.strip()}
+          granted = re.compile(r"^PolyForm-Noncommercial(-1\.0\.0)? AND MIT$")
           bad = re.compile(r"(?i)(^|[^A-Za-z])A?GPL|PolyForm[- ]?Noncommercial|CC-BY-NC|Commons[- ]Clause")
           weak = re.compile(r"(?i)LGPL|MPL|EPL|CDDL")
           hit, notable = [], []
           for r in rows:
               name, lic = r.get("Name") or r.get("name"), str(r.get("License") or r.get("license") or "UNKNOWN")
-              if bad.search(lic): hit.append(f"{name} ({lic})")
+              if bad.search(lic) and norm(name) in allowed and granted.match(lic.strip()): notable.append(f"{name} ({lic}) -- allowed by the dispatch's grant list")
+              elif bad.search(lic): hit.append(f"{name} ({lic})")
               elif weak.search(lic) or lic.upper().startswith("UNKNOWN"): notable.append(f"{name} ({lic})")
           print(f"{len(rows)} Python packages; {len(notable)} weak-copyleft or unknown:")
           for n in notable: print("  ", n)
