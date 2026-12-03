@@ -267,4 +267,4 @@ jobs:
             find . -type f ! -name SHA256SUMS | sort | while read -r f; do echo "| ${f#./} | $(stat -c %s "$f" 2>/dev/null || stat -f %z "$f") | $(sha256sum "$f" 2>/dev/null | cut -c1-64 || shasum -a 256 "$f" | cut -c1-64) |"; done
           } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
-        with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: error }
+        with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: error, include-hidden-files: true }
