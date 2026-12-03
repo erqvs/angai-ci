@@ -68,6 +68,8 @@ jobs:
     timeout-minutes: 180   # a cold wasm build is about 70 minutes on a free runner (vectorz)
     defaults: { run: { shell: bash } }
     steps:
+      - name: Sources are checked out byte for byte (no CRLF on Windows: a vendored tree is hashed over its bytes)
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with: { repository: "${{ inputs.repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.id)] }}", persist-credentials: false, ref: "${{ inputs.ref }}", path: src, fetch-depth: 0 }
       - uses: actions/checkout@v4
