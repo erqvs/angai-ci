@@ -20,6 +20,9 @@ on:
       ref: { description: "full commit sha to build", required: true }
       targets: { description: "targets, comma separated", default: "linux-x64", required: true }
       linux_runner: { description: "runner of the linux-x64 target: ubuntu-24.04 (glibc 2.39, default) or ubuntu-22.04 (glibc 2.35: the build hosts on Debian 12, glibc 2.36, can run what it builds)", default: "ubuntu-24.04" }
+      pyapp: { description: "true for a Python application packaged with PyInstaller: its ci/build.sh writes ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json); GPL/AGPL/PolyForm-Noncommercial stops the build; a fat (universal2) binary is allowed if it has the target CPU", default: "false" }
+      python: { description: "Python version for ci/build.sh (actions/setup-python), empty: the runner's own", default: "" }
+      node: { description: "Node version for ci/build.sh (actions/setup-node), empty: the runner's own", default: "" }
       ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
       dep1_id: { description: "key id of a first dependency repository (optional)", default: "" }
       dep1_repo: { description: "owner/name of the first dependency repository", default: "" }
@@ -58,7 +61,8 @@ jobs:
           if os.environ["IN_LINUX"] not in ("ubuntu-24.04", "ubuntu-22.04"):
               raise SystemExit("linux_runner is ubuntu-24.04 or ubuntu-22.04")
           runners = {"linux-x64": os.environ["IN_LINUX"], "win-x64": "windows-2022", "windows-x64": "windows-2022",
-                     "mac-x64": "macos-15-intel", "macos-x64": "macos-15-intel", "mac-arm64": "macos-15-intel", "macos-arm64": "macos-15-intel"}
+                     "mac-x64": "macos-15-intel", "macos-x64": "macos-15-intel", "mac-arm64": "macos-15-intel", "macos-arm64": "macos-15-intel",
+                     "mac-arm64-native": "macos-14", "macos-arm64-native": "macos-14"}   # -native: an Apple-silicon runner, for what cannot be cross-compiled (PyInstaller)
           ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
           if not ts or not set(ts) <= set(runners):
               raise SystemExit(f"bad targets {ts}")
@@ -82,6 +86,12 @@ jobs:
       - uses: actions/checkout@v4
         if: ${{ inputs.dep2_id != '' }}
         with: { repository: "${{ inputs.dep2_repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.dep2_id)] }}", persist-credentials: false, ref: "${{ inputs.dep2_ref }}", path: dep2, fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        if: ${{ inputs.python != '' }}
+        with: { python-version: "${{ inputs.python }}" }
+      - uses: actions/setup-node@v4
+        if: ${{ inputs.node != '' }}
+        with: { node-version: "${{ inputs.node }}" }
       - name: The dependency repositories answer to their own URLs
         env: { DEP1: "${{ inputs.dep1_repo }}", DEP2: "${{ inputs.dep2_repo }}" }
         run: |
@@ -108,7 +118,29 @@ jobs:
           mkdir -p ci/out
           bash ci/build.sh
           [ -n "$(ls -A ci/out)" ] || { echo "::error::ci/build.sh left nothing in ci/out"; exit 1; }
+      - name: "Dependency licenses (Python application): the list ci/build.sh wrote is checked; GPL/AGPL/PolyForm-Noncommercial stops the build"
+        if: ${{ inputs.pyapp == 'true' }}
+        working-directory: src
+        run: |
+          set -euo pipefail
+          [ -f ci/out/THIRD-PARTY-LICENSES.json ] || { echo "::error::a pyapp build must leave ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json)"; exit 1; }
+          python3 -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, re, sys
+          rows = json.load(open(sys.argv[1], encoding="utf-8"))
+          bad = re.compile(r"(?i)(^|[^A-Za-z])A?GPL|PolyForm[- ]?Noncommercial|CC-BY-NC|Commons[- ]Clause")
+          weak = re.compile(r"(?i)LGPL|MPL|EPL|CDDL")
+          hit, notable = [], []
+          for r in rows:
+              name, lic = r.get("Name") or r.get("name"), str(r.get("License") or r.get("license") or "UNKNOWN")
+              if bad.search(lic): hit.append(f"{name} ({lic})")
+              elif weak.search(lic) or lic.upper().startswith("UNKNOWN"): notable.append(f"{name} ({lic})")
+          print(f"{len(rows)} Python packages; {len(notable)} weak-copyleft or unknown:")
+          for n in notable: print("  ", n)
+          if hit:
+              print("::error::GPL/AGPL/non-commercial dependencies: " + "; ".join(hit)); sys.exit(1)
+          PY
       - name: "Dependency licenses (Rust) listed; a GPL/AGPL one stops the build"
+        if: ${{ inputs.pyapp != 'true' }}
         working-directory: src
         run: |
           set -euo pipefail
@@ -142,7 +174,7 @@ jobs:
           PY
       - name: "The executables are for the target asked for: a wrong CPU fails the build (an Intel runner makes x86_64 whatever the name says)"
         working-directory: src/ci/out
-        env: { TARGET: "${{ matrix.target }}" }
+        env: { TARGET: "${{ matrix.target }}", PYAPP: "${{ inputs.pyapp }}" }
         run: |
           set -euo pipefail
           python3 -I - "$TARGET" <<'PY'
@@ -150,7 +182,8 @@ jobs:
           target = sys.argv[1]
           want = {"linux-x64": ("elf", 62), "win-x64": ("pe", 0x8664), "windows-x64": ("pe", 0x8664),
                   "mac-arm64": ("macho", 0x0100000c), "macos-arm64": ("macho", 0x0100000c),
-                  "mac-x64": ("macho", 0x01000007), "macos-x64": ("macho", 0x01000007)}[target]
+                  "mac-x64": ("macho", 0x01000007), "macos-x64": ("macho", 0x01000007),
+                  "mac-arm64-native": ("macho", 0x0100000c), "macos-arm64-native": ("macho", 0x0100000c)}[target]
           names = {("elf", 62): "ELF x86_64", ("pe", 0x8664): "PE x86_64 (AMD64)", ("macho", 0x0100000c): "Mach-O arm64", ("macho", 0x01000007): "Mach-O x86_64"}
           def kind(b):
               """(format, [cpu...]) of an executable's first bytes, or None for anything else"""
@@ -178,7 +211,7 @@ jobs:
                   return
               checked += 1
               fmt, cpus = k
-              if fmt != want[0] or want[1] not in cpus or len(cpus) != 1:
+              if fmt != want[0] or want[1] not in cpus or (len(cpus) != 1 and os.environ.get("PYAPP") != "true"):
                   bad.append(f"{label}: {fmt} cpu {[hex(c) for c in cpus]}, wanted {names[want]}")
           for root, _, files in os.walk("."):
               for f in files:
