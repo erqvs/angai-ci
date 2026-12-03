@@ -1,0 +1,54 @@
+name: Public check
+# Checks (cargo fmt / clippy / test / check) of a PUBLIC repository's commit on a free runner, for a pull request to an upstream that wants
+# their results (core.shell 12-03, effectz.angai). Runs in the PUBLIC repository erqvs/angai-ci, which holds workflows only. No secret is used
+# anywhere in this workflow, the checkout needs no key, and the run log is public: only public code goes through it. workflow_dispatch only.
+# Each command must start with `cargo ` and hold no shell operators; its exit code and the end of its output are printed, and the job
+# fails when any command failed (so the run's conclusion says it).
+run-name: Check ${{ inputs.repo }} @ ${{ inputs.ref }}
+on:
+  workflow_dispatch:
+    inputs:
+      repo: { description: "owner/name of a PUBLIC repository", required: true }
+      ref: { description: "full commit sha to check", required: true }
+      commands: { description: "cargo commands, one per line", required: true }
+      apt: { description: "system packages to install first, space separated (optional)", default: "" }
+permissions: { contents: read }
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ inputs.repo }}", ref: "${{ inputs.ref }}", path: src, persist-credentials: false, fetch-depth: 1 }
+      - name: System packages
+        if: ${{ inputs.apt != '' }}
+        env: { APT: "${{ inputs.apt }}" }
+        run: |
+          set -euo pipefail
+          for p in $APT; do [[ $p =~ ^[a-z0-9][a-z0-9.+-]*$ ]] || { echo "::error::bad package name $p"; exit 1; }; done
+          sudo apt-get update -qq && sudo apt-get install -y -qq $APT
+      - name: Rust components
+        run: |
+          set -euo pipefail
+          rustup component add rustfmt clippy
+          rustup target add wasm32-unknown-unknown
+          rustc --version; cargo --version
+      - name: Commands
+        working-directory: src
+        env: { COMMANDS: "${{ inputs.commands }}" }
+        run: |
+          set -uo pipefail
+          failed=0
+          while IFS= read -r cmd; do
+            [ -n "$cmd" ] || continue
+            if [[ $cmd != cargo\ * ]] || [[ $cmd == *[\;\&\|\`\$\<\>\(\)]* ]]; then echo "::error::refused command: $cmd"; failed=1; continue; fi
+            echo "::group::$cmd"
+            out=$(mktemp)
+            $cmd > "$out" 2>&1; code=$?
+            tail -n 60 "$out"
+            echo "::endgroup::"
+            echo "RESULT exit=$code :: $cmd"
+            [ "$code" = 0 ] || failed=1
+          done <<< "$COMMANDS"
+          exit $failed
