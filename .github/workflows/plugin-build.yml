@@ -1,0 +1,137 @@
+name: Plugin build
+# A plugin's own build (a render server, a web bundle) on GitHub, for private sources (张早 12-02 plan: public workflow repository,
+# private sources; core.shell 12-03). Runs in the PUBLIC repository erqvs/angai-ci, which holds workflows only: kit/ci/workflows of
+# product-shell, put there by kit/release/ci.sh before each dispatch. The plugin's source repository (any owner: a deploy key does not
+# care) is private and is checked out with SRC_KEY_<id>, a read-only deploy key of that one repository, set by kit/release/plugin-ci.sh;
+# nothing else uses it. The keys are in the checkout steps only: persist-credentials false drops them before the build runs, and the
+# build step has no secret in its environment. workflow_dispatch only (no pull-request trigger can reach a secret). Only GitHub-owned
+# actions. Up to two dependency repositories (private git dependencies, e.g. craft-render-host) are checked out beside it, and git is
+# told that their URLs are those folders (insteadOf), so cargo's git dependencies resolve to the pinned commits without any key.
+# The plugin's `ci/build.sh` (run with bash from its root) builds for $TARGET and leaves the result in `ci/out/`; the artifact
+# plugin-<id>-<target> is that folder with a SHA256SUMS, public and kept one day: build outputs only, signed and published on homevm.
+# Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
+# The run log is public too: keep the build quiet about source (compiler errors print source lines).
+run-name: Plugin ${{ inputs.id }} @ ${{ inputs.ref }} (${{ inputs.targets }})
+on:
+  workflow_dispatch:
+    inputs:
+      id: { description: "key id of the source repository (letters, digits, underscore): secret SRC_KEY_<id>", required: true }
+      repo: { description: "owner/name of the private source repository", required: true }
+      ref: { description: "full commit sha to build", required: true }
+      targets: { description: "targets, comma separated", default: "linux-x64", required: true }
+      dep1_id: { description: "key id of a first dependency repository (optional)", default: "" }
+      dep1_repo: { description: "owner/name of the first dependency repository", default: "" }
+      dep1_ref: { description: "full commit sha of the first dependency", default: "" }
+      dep2_id: { description: "key id of a second dependency repository (optional)", default: "" }
+      dep2_repo: { description: "owner/name of the second dependency repository", default: "" }
+      dep2_ref: { description: "full commit sha of the second dependency", default: "" }
+permissions: { contents: read }
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs: { include: "${{ steps.m.outputs.include }}" }
+    steps:
+      - id: m
+        env:
+          IN_ID: "${{ inputs.id }}"
+          IN_REPOS: "${{ inputs.repo }} ${{ inputs.dep1_repo }} ${{ inputs.dep2_repo }}"
+          IN_IDS: "${{ inputs.dep1_id }} ${{ inputs.dep2_id }}"
+          IN_REFS: "${{ inputs.ref }} ${{ inputs.dep1_ref }} ${{ inputs.dep2_ref }}"
+          IN_TARGETS: "${{ inputs.targets }}"
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          ident = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+          repo = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+          sha = re.compile(r"^[0-9a-f]{40}$")
+          ids = [os.environ["IN_ID"]] + os.environ["IN_IDS"].split()
+          repos, refs = os.environ["IN_REPOS"].split(), os.environ["IN_REFS"].split()
+          if not (len(ids) == len(repos) == len(refs)):
+              raise SystemExit("every repository needs its id, its owner/name and its full commit sha (or none for an unused dependency)")
+          if not all(ident.match(i) for i in ids) or not all(repo.match(r) for r in repos) or not all(sha.match(r) for r in refs):
+              raise SystemExit("bad id, repository or commit sha")
+          runners = {"linux-x64": "ubuntu-24.04", "win-x64": "windows-2022", "mac-x64": "macos-15-intel", "mac-arm64": "macos-15-intel"}
+          ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
+          if not ts or not set(ts) <= set(runners):
+              raise SystemExit(f"bad targets {ts}")
+          print("include=" + json.dumps([{"target": t, "runner": runners[t]} for t in ts]))
+          PY
+
+  build:
+    needs: plan
+    strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ inputs.repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.id)] }}", persist-credentials: false, ref: "${{ inputs.ref }}", path: src, fetch-depth: 0 }
+      - uses: actions/checkout@v4
+        if: ${{ inputs.dep1_id != '' }}
+        with: { repository: "${{ inputs.dep1_repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.dep1_id)] }}", persist-credentials: false, ref: "${{ inputs.dep1_ref }}", path: dep1, fetch-depth: 0 }
+      - uses: actions/checkout@v4
+        if: ${{ inputs.dep2_id != '' }}
+        with: { repository: "${{ inputs.dep2_repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.dep2_id)] }}", persist-credentials: false, ref: "${{ inputs.dep2_ref }}", path: dep2, fetch-depth: 0 }
+      - name: The dependency repositories answer to their own URLs
+        env: { DEP1: "${{ inputs.dep1_repo }}", DEP2: "${{ inputs.dep2_repo }}" }
+        run: |
+          set -euo pipefail
+          n=1
+          for r in "$DEP1" "$DEP2"; do
+            if [ -n "$r" ]; then
+              d="$PWD/dep$n"
+              for u in "https://github.com/$r" "https://github.com/$r.git" "ssh://git@github.com/$r.git" "git@github.com:$r.git"; do
+                git config --global --add "url.$d/.git.insteadOf" "$u"
+              done
+            fi
+            n=$((n+1))
+          done
+      - name: The plugin's own build
+        working-directory: src
+        env:
+          TARGET: "${{ matrix.target }}"
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          set -euo pipefail
+          [ -f ci/build.sh ] || { echo "::error::the repository has no ci/build.sh"; exit 1; }
+          mkdir -p ci/out
+          bash ci/build.sh
+          [ -n "$(ls -A ci/out)" ] || { echo "::error::ci/build.sh left nothing in ci/out"; exit 1; }
+      - name: "Dependency licenses (Rust) listed; a GPL/AGPL one stops the build"
+        working-directory: src
+        run: |
+          set -euo pipefail
+          [ -f Cargo.lock ] || { echo "no Cargo.lock: nothing to list"; exit 0; }
+          mkdir -p ci/out
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
+          python3 -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, re, sys
+          meta = json.load(open(sys.argv[1]))
+          ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
+          weak = re.compile(r"^(MPL-2\.0|LGPL-.*|EPL-.*|CDDL-.*)$")
+          strong = re.compile(r"^(A?GPL-.*)$")
+          rows, bad, notable = [], [], []
+          for p in meta["packages"]:
+              if p.get("source") is None:      # the workspace's own crates
+                  continue
+              lic = (p.get("license") or "UNKNOWN").replace("/", " OR ")
+              # an OR expression is satisfied by its best alternative; an AND one needs every part
+              alts = [[t.strip("() ") for t in a.split(" AND ")] for a in re.split(r"\s+OR\s+", lic)]
+              def rank(t):
+                  return 0 if ok.match(t) else 1 if weak.match(t) else 3 if strong.match(t) else 2
+              best = min(max(rank(t) for t in a) for a in alts)
+              rows.append({"name": p["name"], "version": p["version"], "license": p.get("license") or "UNKNOWN", "rank": best})
+              if best == 3: bad.append(f'{p["name"]} {p["version"]} ({lic})')
+              elif best >= 1: notable.append(f'{p["name"]} {p["version"]} ({lic})')
+          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w"), ensure_ascii=False, indent=1)
+          print(f"{len(rows)} third-party crates; {len(notable)} not plainly MIT/Apache-style:")
+          for n in notable: print("  ", n)
+          if bad:
+              print("::error::GPL/AGPL dependencies: " + "; ".join(bad)); sys.exit(1)
+          PY
+      - name: The checksums of what is uploaded
+        working-directory: src/ci/out
+        run: find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: error }
