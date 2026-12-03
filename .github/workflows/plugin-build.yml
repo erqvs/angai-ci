@@ -112,6 +112,8 @@ jobs:
           TARGET: "${{ matrix.target }}"
           CI_RUN: "${{ inputs.ci_run }}"
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+          PYTHONUTF8: "1"                # a build script's Python prints non-ASCII text: the Windows runner's code page (cp1252) would stop it (gridz 12-03)
+          PYTHONIOENCODING: "utf-8"
         run: |
           set -euo pipefail
           [ -f ci/build.sh ] || { echo "::error::the repository has no ci/build.sh"; exit 1; }
