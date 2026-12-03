@@ -242,5 +242,17 @@ jobs:
       - name: The checksums of what is uploaded
         working-directory: src/ci/out
         run: find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: "The run summary names what was built (artifact, files, sizes, sha256) so an owner can fetch it without anyone relaying it (kept one day)"
+        if: ${{ always() }}
+        working-directory: src/ci/out
+        env: { ART: "plugin-${{ inputs.id }}-${{ matrix.target }}", REF: "${{ inputs.ref }}" }
+        run: |
+          {
+            echo "### ${ART} @ ${REF:0:12}"
+            echo "download: \`gh run download ${GITHUB_RUN_ID} -R ${GITHUB_REPOSITORY} -n ${ART}\` (kept one day)"
+            echo
+            echo "| file | bytes | sha256 |"; echo "|---|---|---|"
+            find . -type f ! -name SHA256SUMS | sort | while read -r f; do echo "| ${f#./} | $(stat -c %s "$f" 2>/dev/null || stat -f %z "$f") | $(sha256sum "$f" 2>/dev/null | cut -c1-64 || shasum -a 256 "$f" | cut -c1-64) |"; done
+          } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: error }
