@@ -90,6 +90,9 @@ jobs:
       - uses: actions/setup-python@v5
         if: ${{ inputs.python != '' }}
         with: { python-version: "${{ inputs.python }}" }
+      - name: uv (the package manager a Python application's ci/build.sh uses; pinned, from PyPI)
+        if: ${{ inputs.pyapp == 'true' }}
+        run: python -m pip install --disable-pip-version-check "uv==0.5.31"
       - uses: actions/setup-node@v4
         if: ${{ inputs.node != '' }}
         with: { node-version: "${{ inputs.node }}" }
