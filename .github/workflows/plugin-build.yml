@@ -63,7 +63,7 @@ jobs:
               raise SystemExit("linux_runner is ubuntu-24.04 or ubuntu-22.04")
           runners = {"linux-x64": os.environ["IN_LINUX"], "win-x64": "windows-2022", "windows-x64": "windows-2022",
                      "mac-x64": "macos-15-intel", "macos-x64": "macos-15-intel", "mac-arm64": "macos-15-intel", "macos-arm64": "macos-15-intel",
-                     "mac-arm64-native": "macos-14", "macos-arm64-native": "macos-14"}   # -native: an Apple-silicon runner, for what cannot be cross-compiled (PyInstaller)
+                     "mac-arm64-native": "macos-15", "macos-arm64-native": "macos-15"}   # -native: an Apple-silicon runner, for what cannot be cross-compiled (PyInstaller)
           ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
           if not ts or not set(ts) <= set(runners):
               raise SystemExit(f"bad targets {ts}")
