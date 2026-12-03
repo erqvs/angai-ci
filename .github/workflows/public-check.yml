@@ -38,14 +38,14 @@ jobs:
         working-directory: src
         env: { COMMANDS: "${{ inputs.commands }}" }
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail   # the runner's bash runs with -e: a failing command must be reported, not end the step
           failed=0
           while IFS= read -r cmd; do
             [ -n "$cmd" ] || continue
             if [[ $cmd != cargo\ * ]] || [[ $cmd == *[\;\&\|\`\$\<\>\(\)]* ]]; then echo "::error::refused command: $cmd"; failed=1; continue; fi
             echo "::group::$cmd"
             out=$(mktemp)
-            $cmd > "$out" 2>&1; code=$?
+            $cmd > "$out" 2>&1 < /dev/null; code=$?
             tail -n 60 "$out"
             echo "::endgroup::"
             echo "RESULT exit=$code :: $cmd"
