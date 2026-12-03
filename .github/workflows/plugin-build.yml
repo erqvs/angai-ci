@@ -62,7 +62,7 @@ jobs:
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 180   # a cold wasm build is about 70 minutes on a free runner (vectorz)
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
