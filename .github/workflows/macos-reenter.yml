@@ -24,20 +24,17 @@ jobs:
           OUT="$RUNNER_TEMP/reenter-results"
           mkdir -p "$OUT"
           swiftc tests/macos-reenter/probe.swift -o "$RUNNER_TEMP/reenter-probe"
-          python3 tests/macos-reenter/server.py "$RUNNER_TEMP/reenter.port" &
+          python3 tests/macos-reenter/server.py "$RUNNER_TEMP/reenter.port" "$RUNNER_TEMP/reenter-bare.port" &
           SERVER=$!
           trap 'kill "$SERVER" 2>/dev/null || true' EXIT
-          for i in {1..50}; do test -s "$RUNNER_TEMP/reenter.port" && break; sleep 0.1; done
+          for i in {1..50}; do test -s "$RUNNER_TEMP/reenter.port" && test -s "$RUNNER_TEMP/reenter-bare.port" && break; sleep 0.1; done
           PORT=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text())' "$RUNNER_TEMP/reenter.port")
+          PORT_BARE=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text())' "$RUNNER_TEMP/reenter-bare.port")
           "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" late good "$PORT" "$OUT"
           "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early good "$PORT" "$OUT"
           "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early stale "$PORT" "$OUT"
           # dsh 0.2.3-alpha.3's shape: the admission layer's 401 "unauthorized", no Content-Type (昂 12-05: workbench stuck on it)
           OUT_BARE="$RUNNER_TEMP/reenter-results-bare"; mkdir -p "$OUT_BARE"
-          python3 tests/macos-reenter/server.py "$RUNNER_TEMP/reenter-bare.port" bare &
-          SERVER=$!
-          for i in {1..50}; do test -s "$RUNNER_TEMP/reenter-bare.port" && break; sleep 0.1; done
-          PORT_BARE=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text())' "$RUNNER_TEMP/reenter-bare.port")
           "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" late good "$PORT_BARE" "$OUT_BARE"
           "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early good "$PORT_BARE" "$OUT_BARE"
           "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early stale "$PORT_BARE" "$OUT_BARE"
