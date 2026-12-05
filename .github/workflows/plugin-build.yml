@@ -25,6 +25,7 @@ on:
       python: { description: "Python version for ci/build.sh (actions/setup-python), empty: the runner's own", default: "" }
       node: { description: "Node version for ci/build.sh (actions/setup-node), empty: the runner's own", default: "" }
       ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
+      ci_locked: { description: "1 to hand ci/build.sh $CI_LOCKED=1 (a committed lock is expected; a plugin opts in)", default: "" }
       dep1_id: { description: "key id of a first dependency repository (optional)", default: "" }
       dep1_repo: { description: "owner/name of the first dependency repository", default: "" }
       dep1_ref: { description: "full commit sha of the first dependency", default: "" }
@@ -115,6 +116,7 @@ jobs:
         env:
           TARGET: "${{ matrix.target }}"
           CI_RUN: "${{ inputs.ci_run }}"
+          CI_LOCKED: "${{ inputs.ci_locked }}"
           CARGO_NET_GIT_FETCH_WITH_CLI: "true"
           PYTHONUTF8: "1"                # a build script's Python prints non-ASCII text: the Windows runner's code page (cp1252) would stop it (gridz 12-03)
           PYTHONIOENCODING: "utf-8"
