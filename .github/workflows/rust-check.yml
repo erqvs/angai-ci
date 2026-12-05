@@ -1,0 +1,63 @@
+name: Rust Check
+# cargo check for a private Rust source, on the public erqvs/angai-ci (workflows only, free runners; see package.yml).
+# Private repositories come in over two read-only deploy keys: PDFCRAFT_KEY for jianzhichun/pdfz-pdfcraft (the app fork),
+# RENDER_HOST_KEY for jianzhichun/craft-render-host. They are loaded into one ssh-agent so the cargo git dependencies
+# declared by the checked-out Cargo.toml resolve over ssh (github.com https URLs are rewritten to ssh below); every
+# dependency fetched from a public repository (e.g. storytold/egui at its pinned rev) needs no credential.
+# First cell: one target, cargo check only. pdfz dispatches it with its own commit once the adapter crate exists.
+run-name: Rust check ${{ inputs.ref }} ${{ inputs.manifest }} (${{ inputs.target }})
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "pdfz-pdfcraft commit or branch to check", required: true }
+      manifest: { description: "Cargo manifest inside pdfz-pdfcraft", default: "apps/pdfcraft-render-server/Cargo.toml", required: true }
+      target: { description: "rust target triple", default: "x86_64-unknown-linux-gnu", required: true }
+      runner: { description: "runner image", default: "ubuntu-latest", required: true }
+      features: { description: "extra cargo flags for check (space separated; avoid quoting)", default: "", required: false }
+permissions: { contents: read }
+
+jobs:
+  check:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    env: { REF: "${{ inputs.ref }}", MANIFEST: "${{ inputs.manifest }}", TARGET: "${{ inputs.target }}", EXTRA: "${{ inputs.features }}" }
+    steps:
+      - name: Check out pdfz-pdfcraft at the requested commit
+        uses: actions/checkout@v4
+        with:
+          repository: jianzhichun/pdfz-pdfcraft
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SRC_KEY_pdfz_pdfcraft }}
+          path: pdfcraft
+          persist-credentials: false
+      - name: Check out craft-render-host (private dependency)
+        uses: actions/checkout@v4
+        with:
+          repository: jianzhichun/craft-render-host
+          ssh-key: ${{ secrets.SRC_KEY_craft_render_host }}
+          path: craft-render-host
+          persist-credentials: false
+      - name: Load both deploy keys for cargo's own git fetches
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)"
+          ssh-add <(printf '%s\n' "$PDFCRAFT_KEY") <(printf '%s\n' "$RENDER_HOST_KEY")
+          # cargo's git fetches rewrite every github.com URL to ssh, where the agent answers with the two deploy keys
+          git config --global url."ssh://git@github.com/".insteadOf "https://github.com/"
+          git config --global url."ssh://git@github.com/".insteadOf "git@github.com:"
+          echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+          echo "SSH_AGENT_PID=$SSH_AGENT_PID" >> "$GITHUB_ENV"
+        env:
+          PDFCRAFT_KEY: ${{ secrets.SRC_KEY_pdfz_pdfcraft }}
+          RENDER_HOST_KEY: ${{ secrets.SRC_KEY_craft_render_host }}
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ inputs.target }}" }
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check
+        run: |
+          set -euo pipefail
+          md="$GITHUB_WORKSPACE/pdfcraft/$MANIFEST"
+          [ -f "$md" ] || { echo "::error::no manifest at $MANIFEST in $REF"; exit 1; }
+          cd "$(dirname "$md")"
+          # shellcheck disable=SC2086 -- EXTRA is a space separated flag list by design
+          cargo check --locked --target "$TARGET" $EXTRA
