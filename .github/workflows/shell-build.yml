@@ -1,0 +1,38 @@
+name: Shell build
+# The native shell binaries, from a commit of the private product-shell repository, on the PUBLIC erqvs/angai-ci (free runners,
+# macOS included; 张早 12-02 plan ②). The source is checked out with SOURCE_KEY, a read-only deploy key of erqvs/product-shell;
+# nothing else uses it and nothing of it is printed. Dispatched by kit/release/ci.sh, which syncs this file and pushes
+# product-shell's main first. The artifacts are the release binaries only: kit/release/ci.sh shell <dir> stores them once.
+run-name: Shell build ${{ inputs.targets }} @ ${{ inputs.ref }}
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "product-shell commit (full sha, on main)", required: true }
+      targets: { description: "mac, win or both", default: mac, required: true }
+permissions: { contents: read }
+
+jobs:
+  mac:
+    if: inputs.targets == 'mac' || inputs.targets == 'both'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+      - run: cargo build --release --locked
+      - run: cp target/release/product-shell product-shell-mac-arm64 && shasum -a 256 product-shell-mac-arm64
+      - uses: actions/upload-artifact@v4
+        with: { name: product-shell-mac-arm64, path: product-shell-mac-arm64, retention-days: 7 }
+
+  win:
+    if: inputs.targets == 'win' || inputs.targets == 'both'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+      - run: cargo build --release --locked
+      - shell: bash
+        run: cp target/release/product-shell.exe product-shell-win-x64.exe && sha256sum product-shell-win-x64.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: product-shell-win-x64, path: product-shell-win-x64.exe, retention-days: 7 }

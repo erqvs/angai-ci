@@ -1,0 +1,63 @@
+name: macOS re-entry probe
+# src/files/reenter.js driven in a real WKWebView against a local fixture, on the PUBLIC erqvs/angai-ci (free macOS runners; the
+# private repository's own Actions are out of budget, 12-05). The source is checked out with SOURCE_KEY, a read-only deploy key of
+# erqvs/product-shell. Two refusal shapes: dsh up to 0.2.2-rc.5's text/plain line, and 0.2.3-alpha.3's admission 401 "unauthorized"
+# with no Content-Type. Dispatched by kit/release/ci.sh.
+run-name: reentry probe @ ${{ inputs.ref }}
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "product-shell commit (full sha, on main)", required: true }
+permissions: { contents: read }
+
+jobs:
+  probe:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+      - name: Run the native refusal-page probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/reenter-results"
+          mkdir -p "$OUT"
+          swiftc tests/macos-reenter/probe.swift -o "$RUNNER_TEMP/reenter-probe"
+          python3 tests/macos-reenter/server.py "$RUNNER_TEMP/reenter.port" &
+          SERVER=$!
+          trap 'kill "$SERVER" 2>/dev/null || true' EXIT
+          for i in {1..50}; do test -s "$RUNNER_TEMP/reenter.port" && break; sleep 0.1; done
+          PORT=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text())' "$RUNNER_TEMP/reenter.port")
+          "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" late good "$PORT" "$OUT"
+          "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early good "$PORT" "$OUT"
+          "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early stale "$PORT" "$OUT"
+          # dsh 0.2.3-alpha.3's shape: the admission layer's 401 "unauthorized", no Content-Type (昂 12-05: workbench stuck on it)
+          OUT_BARE="$RUNNER_TEMP/reenter-results-bare"; mkdir -p "$OUT_BARE"
+          python3 tests/macos-reenter/server.py "$RUNNER_TEMP/reenter-bare.port" bare &
+          SERVER=$!
+          for i in {1..50}; do test -s "$RUNNER_TEMP/reenter-bare.port" && break; sleep 0.1; done
+          PORT_BARE=$(python3 -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).read_text())' "$RUNNER_TEMP/reenter-bare.port")
+          "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" late good "$PORT_BARE" "$OUT_BARE"
+          "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early good "$PORT_BARE" "$OUT_BARE"
+          "$RUNNER_TEMP/reenter-probe" "$PWD/src/files/reenter.js" early stale "$PORT_BARE" "$OUT_BARE"
+          python3 - "$OUT" "$OUT_BARE" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          reports = {(p.stem): json.loads(p.read_text()) for p in root.glob("*.json")}
+          late = reports["late-good"]
+          early = reports["early-good"]
+          stale = reports["early-stale"]
+          assert late["startedWorkbench"] and late["refusalFrames"] >= 1, late
+          assert early["startedWorkbench"] and early["refusalFrames"] == 0, early
+          early_refusals = [x for x in early["observations"] if x["capture"].startswith("refusal")]
+          assert all(x["nonWhitePixels"] == 0 for x in early_refusals), early
+          assert stale["statuses"].count(401) == 2, stale
+          assert stale["finalBody"].startswith("dsh web authentication required") and stale["finalVisibility"] == "visible", stale
+          bare = {(p.stem): json.loads(p.read_text()) for p in pathlib.Path(sys.argv[2]).glob("*.json")}
+          for name in ("late-good", "early-good"):
+            assert bare[name]["startedWorkbench"] and bare[name]["refusalFrames"] == 0, bare[name]
+          bstale = bare["early-stale"]
+          assert bstale["statuses"].count(401) == 2, bstale
+          assert bstale["finalBody"] == "unauthorized" and bstale["finalVisibility"] == "visible", bstale
+          PY
