@@ -57,6 +57,7 @@ jobs:
           assert early_b["startedWorkbench"] and early_b["refusalFrames"] == 0, early_b
           assert all(x["nonWhitePixels"] == 0 for x in early_b["observations"] if x["capture"].startswith("refusal")), early_b
           bstale = bare["early-stale"]
-          assert bstale["statuses"].count(401) == 2, bstale
-          assert bstale["finalBody"] == "unauthorized" and bstale["finalVisibility"] == "visible", bstale
+          assert bstale["statuses"].count(401) == 2, bstale          # one re-entry, then the refusal stands: no loop
+          assert not bstale["startedWorkbench"] and bstale["refusalFrames"] >= 1, bstale
+          assert any(x["capture"].startswith("refusal") and x["nonWhitePixels"] > 0 for x in bstale["observations"]), bstale
           PY
