@@ -52,8 +52,10 @@ jobs:
           assert stale["statuses"].count(401) == 2, stale
           assert stale["finalBody"].startswith("dsh web authentication required") and stale["finalVisibility"] == "visible", stale
           bare = {(p.stem): json.loads(p.read_text()) for p in pathlib.Path(sys.argv[2]).glob("*.json")}
-          for name in ("late-good", "early-good"):
-            assert bare[name]["startedWorkbench"] and bare[name]["refusalFrames"] == 0, bare[name]
+          late_b, early_b = bare["late-good"], bare["early-good"]
+          assert late_b["startedWorkbench"] and late_b["refusalFrames"] >= 1, late_b      # late: evaluated after paint, so one refusal frame
+          assert early_b["startedWorkbench"] and early_b["refusalFrames"] == 0, early_b
+          assert all(x["nonWhitePixels"] == 0 for x in early_b["observations"] if x["capture"].startswith("refusal")), early_b
           bstale = bare["early-stale"]
           assert bstale["statuses"].count(401) == 2, bstale
           assert bstale["finalBody"] == "unauthorized" and bstale["finalVisibility"] == "visible", bstale
