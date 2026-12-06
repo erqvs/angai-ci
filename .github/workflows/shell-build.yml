@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ref: { description: "product-shell commit (full sha, on main)", required: true }
-      targets: { description: "mac, win or both", default: mac, required: true }
+      targets: { description: "mac, win, linux or a combination such as both", default: mac, required: true }
 permissions: { contents: read }
 
 jobs:
@@ -23,6 +23,22 @@ jobs:
       - run: cp target/release/product-shell product-shell-mac-arm64 && shasum -a 256 product-shell-mac-arm64
       - uses: actions/upload-artifact@v4
         with: { name: product-shell-mac-arm64, path: product-shell-mac-arm64, retention-days: 7 }
+
+  linux:
+    if: contains(fromJSON('["linux","both","all"]'), inputs.targets)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+      - name: The system libraries a Linux window, tray and WebView need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf build-essential
+      - run: cargo build --release --locked
+      - run: cp target/release/product-shell product-shell-linux-x64 && sha256sum product-shell-linux-x64
+      - uses: actions/upload-artifact@v4
+        with: { name: product-shell-linux-x64, path: product-shell-linux-x64, retention-days: 7 }
 
   win:
     if: inputs.targets == 'win' || inputs.targets == 'both'
