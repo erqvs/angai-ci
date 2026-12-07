@@ -33,11 +33,21 @@ jobs:
           $dir = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'app') -Directory | Select-Object -First 1
           $exe = Join-Path $dir.FullName "$($env:NAME).exe"
           $shell = Get-ChildItem shell -Filter *.exe | Select-Object -First 1
-          Copy-Item $shell.FullName $exe -Force
-          $inner = Join-Path $dir.FullName "shell\$($env:NAME).exe"
-          if (Test-Path $inner) { Copy-Item $shell.FullName $inner -Force }   # the tree's own copy too, or a shell swap puts the old one back
           $manifest = Get-Content (Join-Path $dir.FullName 'product-shell.json') -Raw | ConvertFrom-Json
-          $data = Join-Path $env:LOCALAPPDATA $manifest.data_dir
+          $data = Join-Path $env:LOCALAPPDATA $manifest.dataDir
+          # the build under test as the starter; once the first run adopted the tree into the data folder, also as that tree's
+          # shell\<Name>.exe -- the launcher swaps the starter for the tree's copy whenever they differ (the bundled tree's own copy
+          # is left: the first run proves it against the release record)
+          function PutShell {
+            Copy-Item $shell.FullName $exe -Force
+            $cur = Join-Path $data 'current.json'
+            if (Test-Path $cur) {
+              $rid = (Get-Content $cur -Raw | ConvertFrom-Json).release_id
+              $tree = Join-Path $data "releases\$rid\shell\$($env:NAME).exe"
+              if (Test-Path $tree) { Copy-Item $shell.FullName $tree -Force }
+            }
+          }
+          PutShell
           function Shot($path) {
             $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp)
@@ -67,9 +77,12 @@ jobs:
           Run 'first' 480
           $current = Get-Content (Join-Path $data 'current.json') -Raw | ConvertFrom-Json
           "current after first run: $($current.release_id)" | Tee-Object -Append (Join-Path $out 'summary.txt')
+          PutShell
           @{ release_id = $current.release_id; version = $current.version; confirm = $false; approved = $true; requires = @{} } | ConvertTo-Json | Set-Content (Join-Path $data 'pending.json') -Encoding utf8
+          PutShell
           Run 'pending' 240
           "pending.json after the pending run: $(Test-Path (Join-Path $data 'pending.json'))" | Tee-Object -Append (Join-Path $out 'summary.txt')
+          PutShell
           Run 'plain' 180
           if (Test-Path (Join-Path $data 'logs')) { Copy-Item (Join-Path $data 'logs') (Join-Path $out 'logs') -Recurse }
           Get-Content (Join-Path $out 'summary.txt')
