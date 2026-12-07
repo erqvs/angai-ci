@@ -1,0 +1,78 @@
+name: Shell start smoke
+# A shell build started for real on a hosted Windows runner (the Windows test VMs were retired 12-02): a published portable product
+# with its shell replaced by the build under test, started three times -- first run (adopting the bundled tree), with a staged
+# release pending (pending.json naming the current release: apply-pending runs, switches to the same release), and a plain start.
+# Every half second it records whether the window answers (Process.Responding), and takes screenshots; logs and the samples are
+# the artifact. Dispatched by kit/release/ci.sh (core.shell #255: the first start after an update froze the window, 12-07).
+run-name: shell smoke ${{ inputs.product }} @ shell run ${{ inputs.shell_run }}
+on:
+  workflow_dispatch:
+    inputs:
+      shell_run: { description: "Shell build run id whose product-shell-win-x64 artifact is tested", required: true }
+      zip_url: { description: "portable product zip (public)", required: true }
+      product: { description: "the product's starter name (AngAI)", default: AngAI, required: true }
+permissions: { contents: read, actions: read }
+
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: product-shell-win-x64, run-id: "${{ inputs.shell_run }}", github-token: "${{ github.token }}", path: shell }
+      - name: Start the product three times
+        shell: pwsh
+        env: { ZIP_URL: "${{ inputs.zip_url }}", NAME: "${{ inputs.product }}" }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $out = Join-Path $env:RUNNER_TEMP 'smoke'; New-Item -ItemType Directory -Force $out | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP 'product.zip'
+          Invoke-WebRequest -Uri $env:ZIP_URL -OutFile $zip
+          Expand-Archive $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'app')
+          $dir = Get-ChildItem (Join-Path $env:RUNNER_TEMP 'app') -Directory | Select-Object -First 1
+          $exe = Join-Path $dir.FullName "$($env:NAME).exe"
+          $shell = Get-ChildItem shell -Filter *.exe | Select-Object -First 1
+          Copy-Item $shell.FullName $exe -Force
+          $inner = Join-Path $dir.FullName "shell\$($env:NAME).exe"
+          if (Test-Path $inner) { Copy-Item $shell.FullName $inner -Force }   # the tree's own copy too, or a shell swap puts the old one back
+          $manifest = Get-Content (Join-Path $dir.FullName 'product-shell.json') -Raw | ConvertFrom-Json
+          $data = Join-Path $env:LOCALAPPDATA $manifest.data_dir
+          function Shot($path) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save($path); $g.Dispose(); $bmp.Dispose()
+          }
+          function StopAll {
+            Get-Process -Name $env:NAME, node, python, pythonw -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep 3
+          }
+          function Run($label, $seconds) {
+            $samples = @(); $t0 = Get-Date
+            Start-Process $exe
+            $shots = @(1, 3, 5, 10, 20, 40, 60, 90, 120, 180, 240, 300, 420, 600) | Where-Object { $_ -le $seconds }
+            while (((Get-Date) - $t0).TotalSeconds -lt $seconds) {
+              $s = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+              $p = Get-Process -Name $env:NAME -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+              $samples += [pscustomobject]@{ t = $s; up = [bool]$p; responding = if ($p) { $p.Responding } else { $null }; title = if ($p) { $p.MainWindowTitle } else { '' }
+                                            node = @(Get-Process node -ErrorAction SilentlyContinue).Count; pending = Test-Path (Join-Path $data 'pending.json') }
+              if ($shots.Count -and $s -ge $shots[0]) { Shot (Join-Path $out ("$label-{0:D3}s.png" -f [int]$shots[0])); $shots = @($shots | Select-Object -Skip 1) }
+              Start-Sleep -Milliseconds 500
+            }
+            $samples | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $out "$label-samples.json")
+            $frozen = @($samples | Where-Object { $_.up -and $_.responding -eq $false })
+            "$label`: $($samples.Count) samples, not responding in $($frozen.Count), first window at $((@($samples | Where-Object up) | Select-Object -First 1).t) s, node processes at end $($samples[-1].node)" | Tee-Object -Append (Join-Path $out 'summary.txt')
+            StopAll
+          }
+          Run 'first' 480
+          $current = Get-Content (Join-Path $data 'current.json') -Raw | ConvertFrom-Json
+          "current after first run: $($current.release_id)" | Tee-Object -Append (Join-Path $out 'summary.txt')
+          @{ release_id = $current.release_id; version = $current.version; confirm = $false; approved = $true; requires = @{} } | ConvertTo-Json | Set-Content (Join-Path $data 'pending.json') -Encoding utf8
+          Run 'pending' 240
+          "pending.json after the pending run: $(Test-Path (Join-Path $data 'pending.json'))" | Tee-Object -Append (Join-Path $out 'summary.txt')
+          Run 'plain' 180
+          if (Test-Path (Join-Path $data 'logs')) { Copy-Item (Join-Path $data 'logs') (Join-Path $out 'logs') -Recurse }
+          Get-Content (Join-Path $out 'summary.txt')
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shell-smoke, path: "${{ runner.temp }}/smoke", retention-days: 7 }
