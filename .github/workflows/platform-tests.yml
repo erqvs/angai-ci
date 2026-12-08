@@ -55,5 +55,6 @@ jobs:
           run "plugin-pages" "plugins/pages/src/*.test.ts" "plugins/pages/src/*/*.test.ts"
           run "session-docs" "plugins/session-docs/src/*/*.test.ts"
           run "remote" "plugins/remote/src/*/*.test.ts"
+          run "data migration" plugins/updates/src/adapters/move-data-copy.test.ts plugins/updates/src/application/data-move.test.ts plugins/updates/src/domain/data-location.test.ts
           run "launcher" kit/launcher/*.test.mjs
           exit $status
