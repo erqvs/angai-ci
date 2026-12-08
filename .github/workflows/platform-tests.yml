@@ -27,6 +27,7 @@ jobs:
           sparse-checkout: |
             plugins
             kit
+            lifecycle
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: File IO, plugin-ui and launcher suites
@@ -37,9 +38,13 @@ jobs:
           node --version; uname -srm
           run() {
             echo "::group::$1"; local name=$1; shift
-            local out; out=$(mktemp)
-            node --test --test-reporter=tap "$@" 2>&1 | grep -E '^(not ok|# (tests|pass|fail|cancelled|skipped))' | tee "$out"
-            [ "${PIPESTATUS[0]}" -eq 0 ] || { status=1; echo "FAILED: $name"; }
+            local out rc; out=$(mktemp)
+            node --test --test-reporter=tap "$@" > "$out" 2>&1; rc=$?
+            grep -E '^(not ok|# (tests|pass|fail|cancelled|skipped))' "$out"
+            if [ "$rc" -ne 0 ]; then   # each failure with its diagnostics, up to 200 lines
+              status=1; echo "FAILED: $name"
+              awk '/^not ok /{p=1} /^(ok |# (tests|pass|fail|cancelled|skipped) )/{p=0} p' "$out" | head -200
+            fi
             grep -Eq '^# pass [1-9]' "$out" || { status=1; echo "NO TESTS RAN: $name"; }
             rm -f "$out"
             echo "::endgroup::"
