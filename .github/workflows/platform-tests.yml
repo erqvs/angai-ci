@@ -1,0 +1,37 @@
+name: Platform node tests
+# The platform's own node test suites on the three systems the products ship for: file IO (plugins/files, plugin-runtime's path
+# guard, plugin-ui's page half) and the launcher. Paths differ by system (separators, case, real paths, drives and volumes), and
+# these suites ran on Linux only until 12-08, when a fixture that joined with "/" refused the folder-grant case on Windows.
+# Runs in the public erqvs/angai-ci (workflows only, see package.yml); the sources come from the private erqvs/product-shell
+# through the read-only deploy key SOURCE_KEY and are not printed: only test names and counts are. Dispatched by
+# `kit/release/ci.sh dispatch platform-tests.yml`, optionally `-f ref=<commit>`.
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "product-shell commit to test", default: main, required: false }
+permissions: { contents: read }
+jobs:
+  test:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, windows-latest, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}", sparse-checkout: plugins, kit }
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - name: File IO, plugin-ui and launcher suites
+        shell: bash
+        run: |
+          status=0
+          node --version; uname -srm
+          run() {
+            echo "::group::$1"; shift
+            node --test --test-reporter=tap "$@" 2>&1 | grep -E '^(not ok|# (tests|pass|fail|cancelled|skipped))'
+            [ "${PIPESTATUS[0]}" -eq 0 ] || { status=1; echo "FAILED: $1"; }
+            echo "::endgroup::"
+          }
+          run "plugins/files + plugin-runtime files" plugins/files/src/adapters/http.test.ts plugins/files/src/application/uploads.test.ts plugins/files/src/domain/rules.test.ts plugins/shared/plugin-runtime/src/files/guard.test.ts plugins/shared/plugin-runtime/src/files/paths.test.ts
+          run "plugin-ui" "plugins/shared/plugin-ui/src/*.test.ts" "plugins/shared/plugin-ui/src/*/*.test.ts" "plugins/shared/plugin-ui/src/*/*/*.test.ts"
+          run "launcher" kit/launcher/*.test.mjs
+          exit $status
