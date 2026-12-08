@@ -23,6 +23,7 @@ jobs:
       - name: File IO, plugin-ui and launcher suites
         shell: bash
         run: |
+          set +e; set +o pipefail   # the runner's bash runs with -e -o pipefail; a failed suite must not stop the next one
           status=0
           node --version; uname -srm
           run() {
