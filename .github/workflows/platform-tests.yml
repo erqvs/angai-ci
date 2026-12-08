@@ -28,6 +28,7 @@ jobs:
             plugins
             kit
             lifecycle
+            relay
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: File IO, plugin-ui and launcher suites
