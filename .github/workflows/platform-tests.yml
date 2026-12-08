@@ -17,7 +17,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}", sparse-checkout: plugins, kit }
+        with:
+          repository: erqvs/product-shell
+          ssh-key: "${{ secrets.SOURCE_KEY }}"
+          persist-credentials: false
+          ref: "${{ inputs.ref }}"
+          # one path per line: written as `plugins, kit` the action read `kit` as an input name and checked out plugins only,
+          # and the launcher suite then matched no file and was green with 0 tests (run 47980887483, 12-08)
+          sparse-checkout: |
+            plugins
+            kit
       - uses: actions/setup-node@v4
         with: { node-version: "24" }
       - name: File IO, plugin-ui and launcher suites
@@ -27,9 +36,12 @@ jobs:
           status=0
           node --version; uname -srm
           run() {
-            echo "::group::$1"; shift
-            node --test --test-reporter=tap "$@" 2>&1 | grep -E '^(not ok|# (tests|pass|fail|cancelled|skipped))'
-            [ "${PIPESTATUS[0]}" -eq 0 ] || { status=1; echo "FAILED: $1"; }
+            echo "::group::$1"; local name=$1; shift
+            local out; out=$(mktemp)
+            node --test --test-reporter=tap "$@" 2>&1 | grep -E '^(not ok|# (tests|pass|fail|cancelled|skipped))' | tee "$out"
+            [ "${PIPESTATUS[0]}" -eq 0 ] || { status=1; echo "FAILED: $name"; }
+            grep -Eq '^# pass [1-9]' "$out" || { status=1; echo "NO TESTS RAN: $name"; }
+            rm -f "$out"
             echo "::endgroup::"
           }
           run "plugins/files + plugin-runtime files" plugins/files/src/adapters/http.test.ts plugins/files/src/application/uploads.test.ts plugins/files/src/domain/rules.test.ts plugins/shared/plugin-runtime/src/files/guard.test.ts plugins/shared/plugin-runtime/src/files/paths.test.ts
