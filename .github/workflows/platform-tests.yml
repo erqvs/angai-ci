@@ -53,5 +53,6 @@ jobs:
           run "plugin-ui" "plugins/shared/plugin-ui/src/*.test.ts" "plugins/shared/plugin-ui/src/*/*.test.ts" "plugins/shared/plugin-ui/src/*/*/*.test.ts"
           run "plugin-pages" "plugins/pages/src/*.test.ts" "plugins/pages/src/*/*.test.ts"
           run "session-docs" "plugins/session-docs/src/*/*.test.ts"
+          run "remote" "plugins/remote/src/*/*.test.ts"
           run "launcher" kit/launcher/*.test.mjs
           exit $status
