@@ -51,5 +51,6 @@ jobs:
           }
           run "plugins/files + plugin-runtime files" plugins/files/src/adapters/http.test.ts plugins/files/src/application/uploads.test.ts plugins/files/src/domain/rules.test.ts plugins/shared/plugin-runtime/src/files/guard.test.ts plugins/shared/plugin-runtime/src/files/paths.test.ts
           run "plugin-ui" "plugins/shared/plugin-ui/src/*.test.ts" "plugins/shared/plugin-ui/src/*/*.test.ts" "plugins/shared/plugin-ui/src/*/*/*.test.ts"
+          run "plugin-pages" "plugins/pages/src/*.test.ts" "plugins/pages/src/*/*.test.ts"
           run "launcher" kit/launcher/*.test.mjs
           exit $status
