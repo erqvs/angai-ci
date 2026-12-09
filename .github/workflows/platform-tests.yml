@@ -29,9 +29,16 @@ jobs:
             kit
             lifecycle
             relay
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Lifecycle cross-process lock (Windows byte locks are mandatory; #1104 Errno 13)
+        shell: bash
+        run: python lifecycle/tests/test_protected_store_lock.py -v
       - uses: actions/setup-node@v4
+        if: always()
         with: { node-version: "24" }
       - name: File IO, plugin-ui and launcher suites
+        if: always()
         shell: bash
         run: |
           set +e; set +o pipefail   # the runner's bash runs with -e -o pipefail; a failed suite must not stop the next one
