@@ -8,7 +8,11 @@ jobs:
   p:
     runs-on: ubuntu-24.04
     steps:
-      - run: echo "dynamic len=${#A} static len=${#B}"
-        env:
-          A: ${{ secrets[format('SRC_KEY_{0}', inputs.id)] }}
-          B: ${{ secrets.SRC_KEY_PDFZ_PDFCRAFT }}
+      - uses: actions/checkout@v4
+        with:
+          repository: jianzhichun/pdfz-pdfcraft
+          ssh-key: ${{ secrets.SRC_KEY_PDFZ_PDFCRAFT }}
+          ref: a26323d99bce038e439b64581e3564c8c7f82112
+          path: src
+          persist-credentials: false
+      - run: git -C src rev-parse HEAD
