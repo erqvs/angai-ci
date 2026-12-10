@@ -1,0 +1,15 @@
+name: Secret probe
+on:
+  workflow_dispatch:
+    inputs:
+      id: { required: true }
+permissions: { contents: read }
+jobs:
+  p:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "pdfz len=${#A} craft len=${#B} texturez len=${#C}"
+        env:
+          A: ${{ secrets.SRC_KEY_PDFZ_PDFCRAFT }}
+          B: ${{ secrets.SRC_KEY_CRAFT_RENDER_HOST }}
+          C: ${{ secrets.SRC_KEY_TEXTUREZ_RENDER_SERVER }}
