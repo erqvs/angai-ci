@@ -10,7 +10,7 @@ name: Plugin build
 # The plugin's `ci/build.sh` (run with bash from its root) builds for $TARGET and leaves the result in `ci/out/`; the artifact
 # plugin-<id>-<target> is that folder with a SHA256SUMS, public and kept one day: build outputs only, signed and published on homevm.
 # Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
-# MaterialZ uses the sealed, single-target job below and never enters the public ci/out path.
+# MaterialZ and ElecZ use the sealed, single-target job below and never enters the public ci/out path.
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
 run-name: Plugin ${{ inputs.id }} @ ${{ inputs.ref }} (${{ inputs.targets }})
 on:
@@ -74,7 +74,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -276,29 +276,35 @@ jobs:
         if: ${{ always() }}    # a failed build's ci/out too: its build.log and the Cargo.lock cargo resolved are what the owner fixes from
         with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: warn, include-hidden-files: true }
 
-  material_macos:
+  sealed_macos:
     needs: plan
-    if: inputs.repo == 'jianzhichun/materialz-render-server'
+    if: inputs.repo == 'jianzhichun/materialz-render-server' || inputs.repo == 'jianzhichun/elecz-render-server'
     runs-on: macos-15
     timeout-minutes: 180
     defaults: {run: {shell: bash}}
+    env:
+      REF: ${{ inputs.ref }}
+      SOURCE_ID: ${{ inputs.id }}
+      SOURCE_REPO: ${{ inputs.repo }}
     steps:
       - name: Verify private delivery constraints
         env:
-          REF: ${{ inputs.ref }}
           TARGET: ${{ inputs.targets }}
-          SOURCE_ID: ${{ inputs.id }}
           EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
         run: |
           set -euo pipefail
-          test "$SOURCE_ID" = MATERIALZ_RENDER_SERVER
-          test "$REF" = f1c186691b1fb5089c855aac0fa9fe016798965f
+          case "$SOURCE_ID/$SOURCE_REPO/$REF" in
+            MATERIALZ_RENDER_SERVER/jianzhichun/materialz-render-server/f1c186691b1fb5089c855aac0fa9fe016798965f) ;;
+            ELECZ_RENDER_SERVER/jianzhichun/elecz-render-server/a609e92b590528b79529d8c528f9604651acf7c9) ;;
+            *) exit 1 ;;
+          esac
           test "$TARGET" = macos-arm64-native && test -z "$EXTRA"
           test "$(uname -m)" = arm64 && test "$(uname -s)" = Darwin
           test "${RUNNER_DEBUG:-0}" != 1
           test -x /opt/homebrew/opt/openssl@3/bin/openssl
           git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'MATERIALZ_RENDER_SERVER'
         with:
           repository: jianzhichun/materialz-render-server
           ref: f1c186691b1fb5089c855aac0fa9fe016798965f
@@ -307,13 +313,25 @@ jobs:
           fetch-depth: 1
           path: src
           show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'ELECZ_RENDER_SERVER'
+        with:
+          repository: jianzhichun/elecz-render-server
+          ref: a609e92b590528b79529d8c528f9604651acf7c9
+          ssh-key: ${{ secrets.SRC_KEY_ELECZ_RENDER_SERVER }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
       - name: Build only the selected native target
         working-directory: src
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = f1c186691b1fb5089c855aac0fa9fe016798965f
+          test "$(git rev-parse HEAD)" = "$REF"
+          target=macos-arm64-native
+          if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then target=mac-arm64; fi
           umask 077
-          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" TARGET=macos-arm64-native \
+          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" TARGET="$target" \
             CARGO_NET_GIT_FETCH_WITH_CLI=true bash ci/build.sh </dev/null >/dev/null 2>&1
       - name: Check dependency licenses without publishing build diagnostics
         working-directory: src
@@ -347,7 +365,8 @@ jobs:
           if bad:
               print("::error::GPL/AGPL dependencies: " + "; ".join(bad)); sys.exit(1)
           PY
-      - name: Verify native executable and seal the allowlisted deliverables
+      - name: Verify the MaterialZ native executable
+        if: inputs.id == 'MATERIALZ_RENDER_SERVER'
         working-directory: src/ci/out
         run: |
           set -euo pipefail
@@ -361,6 +380,53 @@ jobs:
             test -f "$item" && test ! -L "$item"
           done
           shasum -a 256 -c SHA256SUMS
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$bin" BUILD_COMMIT UPSTREAM_COMMIT SHA256SUMS
+      - name: Verify the ElecZ native archive and preserve its license files
+        if: inputs.id == 'ELECZ_RENDER_SERVER'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >/dev/null 2>&1
+          umask 077
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(cat UPSTREAM_COMMIT)" = 606abbce58cffa2cbd1d3d02db701a2f5ef49f97
+          name=elecz-render-server-606abbce5-ga609e92-macos-arm64
+          cd ci/out
+          test -f "$name.tar.gz" && test ! -L "$name.tar.gz"
+          shasum -a 256 -c SHA256SUMS.txt
+          python3 -I - "$name" <<'PY'
+          import hashlib, struct, sys, tarfile
+          name = sys.argv[1]
+          binary = 'elecz-render-server'
+          expected = {binary, binary+'.sha256', 'UPSTREAM_COMMIT', 'LICENSE-MIT', 'LICENSE-APACHE',
+                      'NOTICE-modifications', 'OFL-NotoSans.txt', 'THIRD-PARTY-LICENSES.txt'}
+          with tarfile.open(name+'.tar.gz') as f:
+              remaining = {name+'/'+s for s in expected}
+              for entry in f:
+                  if entry.isdir() and entry.name == name:
+                      continue
+                  if not entry.isfile() or entry.name not in remaining:
+                      sys.exit(1)
+                  remaining.remove(entry.name)
+              if remaining:
+                  sys.exit(1)
+              def read(p):
+                  return f.extractfile(name+'/'+p).read()
+              data = read(binary)
+              if struct.unpack_from('<II', data) != (0xfeedfacf,0x0100000c) or struct.unpack_from('<I',data,12)[0] != 2:
+                  sys.exit(1)
+              if read(binary+'.sha256').decode().split() != [hashlib.sha256(data).hexdigest(),binary]:
+                  sys.exit(1)
+              if read('UPSTREAM_COMMIT').strip() != b'606abbce58cffa2cbd1d3d02db701a2f5ef49f97':
+                  sys.exit(1)
+          PY
+          printf '%s\n' "$REF" > BUILD_COMMIT
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$name.tar.gz" BUILD_COMMIT SHA256SUMS.txt
+      - name: Encrypt only the verified deliverables
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
           dest="$RUNNER_TEMP/sealed"
           mkdir "$dest"
           openssl=/opt/homebrew/opt/openssl@3/bin/openssl
@@ -391,7 +457,6 @@ jobs:
           -----END CERTIFICATE-----
           CERT
           archive="$RUNNER_TEMP/arm64.tar.gz"
-          COPYFILE_DISABLE=1 tar -czf "$archive" "$bin" BUILD_COMMIT UPSTREAM_COMMIT SHA256SUMS
           "$openssl" cms -encrypt -aes-256-gcm -binary -in "$archive" -outform DER \
             -out "$dest/arm64.cms" -recip "$RUNNER_TEMP/recipient.pem" \
             -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
@@ -399,7 +464,7 @@ jobs:
           rm -f "$archive"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: material-arm64-sealed
+          name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || 'material-arm64-sealed' }}
           path: ${{ runner.temp }}/sealed/arm64.cms
           retention-days: 1
           if-no-files-found: error
