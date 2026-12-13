@@ -10,6 +10,7 @@ name: Plugin build
 # The plugin's `ci/build.sh` (run with bash from its root) builds for $TARGET and leaves the result in `ci/out/`; the artifact
 # plugin-<id>-<target> is that folder with a SHA256SUMS, public and kept one day: build outputs only, signed and published on homevm.
 # Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
+# MaterialZ uses the sealed, single-target job below and never enters the public ci/out path.
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
 run-name: Plugin ${{ inputs.id }} @ ${{ inputs.ref }} (${{ inputs.targets }})
 on:
@@ -73,6 +74,7 @@ jobs:
           PY
 
   build:
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -273,3 +275,132 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}    # a failed build's ci/out too: its build.log and the Cargo.lock cargo resolved are what the owner fixes from
         with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: warn, include-hidden-files: true }
+
+  material_macos:
+    needs: plan
+    if: inputs.repo == 'jianzhichun/materialz-render-server'
+    runs-on: macos-15
+    timeout-minutes: 180
+    defaults: {run: {shell: bash}}
+    steps:
+      - name: Verify private delivery constraints
+        env:
+          REF: ${{ inputs.ref }}
+          TARGET: ${{ inputs.targets }}
+          SOURCE_ID: ${{ inputs.id }}
+          EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
+        run: |
+          set -euo pipefail
+          test "$SOURCE_ID" = MATERIALZ_RENDER_SERVER
+          test "$REF" = f1c186691b1fb5089c855aac0fa9fe016798965f
+          test "$TARGET" = macos-arm64-native && test -z "$EXTRA"
+          test "$(uname -m)" = arm64 && test "$(uname -s)" = Darwin
+          test "${RUNNER_DEBUG:-0}" != 1
+          test -x /opt/homebrew/opt/openssl@3/bin/openssl
+          git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: jianzhichun/materialz-render-server
+          ref: f1c186691b1fb5089c855aac0fa9fe016798965f
+          ssh-key: ${{ secrets.SRC_KEY_MATERIALZ_RENDER_SERVER }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
+      - name: Build only the selected native target
+        working-directory: src
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = f1c186691b1fb5089c855aac0fa9fe016798965f
+          umask 077
+          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" TARGET=macos-arm64-native \
+            CARGO_NET_GIT_FETCH_WITH_CLI=true bash ci/build.sh </dev/null >/dev/null 2>&1
+      - name: Check dependency licenses without publishing build diagnostics
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >/dev/null 2>&1
+          test -f Cargo.lock
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
+          python3 -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, re, sys
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
+          ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
+          weak = re.compile(r"^(MPL-2\.0|LGPL-.*|EPL-.*|CDDL-.*)$")
+          strong = re.compile(r"^(A?GPL-.*)$")
+          rows, bad, notable = [], [], []
+          for p in meta["packages"]:
+              if p.get("source") is None:      # the workspace's own crates
+                  continue
+              lic = (p.get("license") or "UNKNOWN").replace("/", " OR ")
+              # an OR expression is satisfied by its best alternative; an AND one needs every part
+              alts = [[t.strip("() ") for t in a.split(" AND ")] for a in re.split(r"\s+OR\s+", lic)]
+              def rank(t):
+                  return 0 if ok.match(t) else 1 if weak.match(t) else 3 if strong.match(t) else 2
+              best = min(max(rank(t) for t in a) for a in alts)
+              rows.append({"name": p["name"], "version": p["version"], "license": p.get("license") or "UNKNOWN", "rank": best})
+              if best == 3: bad.append(f'{p["name"]} {p["version"]} ({lic})')
+              elif best >= 1: notable.append(f'{p["name"]} {p["version"]} ({lic})')
+          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+          print(f"{len(rows)} third-party crates; {len(notable)} not plainly MIT/Apache-style:")
+          for n in notable: print("  ", n)
+          if bad:
+              print("::error::GPL/AGPL dependencies: " + "; ".join(bad)); sys.exit(1)
+          PY
+      - name: Verify native executable and seal the allowlisted deliverables
+        working-directory: src/ci/out
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          bin=materialz-render-server
+          test "$(cat BUILD_COMMIT)" = f1c186691b1fb5089c855aac0fa9fe016798965f
+          test "$(cat UPSTREAM_COMMIT)" = c913d46dd0d04061be13b885212dc366e6a89123
+          test -x "$bin" && test "$(lipo -archs "$bin")" = arm64
+          for item in "$bin" BUILD_COMMIT UPSTREAM_COMMIT SHA256SUMS; do
+            test -f "$item" && test ! -L "$item"
+          done
+          shasum -a 256 -c SHA256SUMS
+          dest="$RUNNER_TEMP/sealed"
+          mkdir "$dest"
+          openssl=/opt/homebrew/opt/openssl@3/bin/openssl
+          cat >"$RUNNER_TEMP/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEEzCCAnugAwIBAgIUCenDF6PmDvwsEkxqPfgyulNrrDAwDQYJKoZIhvcNAQEL
+          BQAwGTEXMBUGA1UEAwwOQnVpbGQgRGVsaXZlcnkwHhcNMjYxMjEzMTIyOTMyWhcN
+          MjcwMTEyMTIyOTMyWjAZMRcwFQYDVQQDDA5CdWlsZCBEZWxpdmVyeTCCAaIwDQYJ
+          KoZIhvcNAQEBBQADggGPADCCAYoCggGBAM5YWKDdotF7QLRgdELT+/b1VAoV8JMX
+          V46aUbmfbMIMGFhHDJXQGVbEfMVsJ/7yJIqBz4f+69ruQVATjjBtaUB2w5RjbVdC
+          AIayhLcyhHF+7p1v/YbPEEXcQbSlRIiZwVykN/gHKRyVwZ83/hmwxF6RX+F/Zbac
+          6abN11Yj9kQ20kun16rUx8AP/bGE4CoUQ9HE032L013m96Kab0VSMlJkXBJ0Gij7
+          idIiZsG2mUyGEXP5cYYvCDb7YSS2TAYLo4WnVf5mlA2ycA3m9gykQszrmpv8SPIQ
+          IxuDe5Yy4Ma7reEwtKENwvdw5gDMQW0N6eNcTYOQarPqUt2miUAnNUkSCAVRo/La
+          Gr65teCYhRPIXdLwLp0DIBlUR8wGIpBdr9rCPR1VKLVoJTnONMVqOlaYJupEodWk
+          XerfPqxpYojhwQEmyYIyqMJ+1l85MmHG388euYTwS2O9uZo6gGTE1eHUxPpr7aUB
+          9GrfHDIRKgzlfiTsValABaYMNoWwznTijwIDAQABo1MwUTAdBgNVHQ4EFgQUrgky
+          GLsSvEMATmUfmBFboyDn4qcwHwYDVR0jBBgwFoAUrgkyGLsSvEMATmUfmBFboyDn
+          4qcwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAMhEbmISRu6ld
+          1bbtye4Dv9lHyJrnRdP3vGHguqeeBznpvRU+T0r9KYSljNQ8uwD9kcZQ+q682Der
+          La105DCWUphqqsdztFtzsIiLX8nuaoOXKIza/n9+pjLSx8AefY4VkTeHY6G2MPH2
+          ADnJ47BlYrBFK6WRcZIVXjwKlaVHK/aKCO7CLZRUdchWi2lRyED4w9D6j9dVIzGc
+          4v+QPmkej+kI8P9L1rie8o3cuqSvmkxaUs18eJ+b1UyBNF6FNGKDpeMPDh5AHZGk
+          3SotXJ2M7zaQ9SPEhC7xC6B3YKoI8v4RJ/NxczJzIgv3AYgtevi/JfVpr3J1EZ4k
+          d+EoAOiw0uz6qx3kECZkrTyXK3M7OsVUVxuoNmK6XYyk2HTSQP/sXLwSmpUKjIaI
+          LtO4hDm3nSkeRk6OtHQuDdMMWCvSMZ0CiLvapLQmAsj5JB5OK0jqoKCjyhLKLGr1
+          CH/hma3migOh6em2lSSVbxzDhjyMpvi4lvF0pW3ET3AWX32KMSHz
+          -----END CERTIFICATE-----
+          CERT
+          archive="$RUNNER_TEMP/arm64.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "$archive" "$bin" BUILD_COMMIT UPSTREAM_COMMIT SHA256SUMS
+          "$openssl" cms -encrypt -aes-256-gcm -binary -in "$archive" -outform DER \
+            -out "$dest/arm64.cms" -recip "$RUNNER_TEMP/recipient.pem" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$dest/arm64.cms"
+          rm -f "$archive"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: material-arm64-sealed
+          path: ${{ runner.temp }}/sealed/arm64.cms
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
