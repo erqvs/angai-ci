@@ -303,6 +303,14 @@ jobs:
           test "${RUNNER_DEBUG:-0}" != 1
           test -x /opt/homebrew/opt/openssl@3/bin/openssl
           git config --global core.autocrlf false
+      - name: Select a Bash version with nounset support for empty argument arrays
+        if: inputs.id == 'ELECZ_RENDER_SERVER'
+        run: |
+          set -euo pipefail
+          if ! test -x /opt/homebrew/bin/bash; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash >/dev/null 2>&1
+          fi
+          /opt/homebrew/bin/bash -uc 'a=(); : "${a[@]}"'
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         if: inputs.id == 'MATERIALZ_RENDER_SERVER'
         with:
@@ -329,10 +337,27 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REF"
           target=macos-arm64-native
-          if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then target=mac-arm64; fi
+          shell=bash
+          if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then
+            target=mac-arm64
+            shell=/opt/homebrew/bin/bash
+          fi
           umask 077
-          env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" TARGET="$target" \
-            CARGO_NET_GIT_FETCH_WITH_CLI=true bash ci/build.sh </dev/null >/dev/null 2>&1
+          log=$(mktemp "$RUNNER_TEMP/compile.XXXXXX")
+          trap 'unlink "$log"' EXIT
+          if ! env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" TARGET="$target" \
+            CARGO_NET_GIT_FETCH_WITH_CLI=true "$shell" ci/build.sh </dev/null >"$log" 2>&1; then
+            # Emit only a fixed classification, never lines from a private build.
+            if grep -qi 'unbound variable\|bad substitution' "$log"; then echo "Shell compatibility"
+            elif grep -qi 'Traceback' "$log"; then echo "Python preparation"
+            elif grep -qi 'failed to download\|failed to fetch' "$log"; then echo "Dependency fetch"
+            elif grep -qi 'lock file\|lockfile' "$log"; then echo "Dependency lock"
+            elif grep -qi 'error\[E\|could not compile' "$log"; then echo "Compiler"
+            elif grep -qi 'not found\|No such file' "$log"; then echo "Missing input"
+            else echo "Build failed"
+            fi
+            exit 1
+          fi
       - name: Check dependency licenses without publishing build diagnostics
         working-directory: src
         run: |
