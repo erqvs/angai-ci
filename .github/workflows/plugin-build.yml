@@ -295,9 +295,16 @@ jobs:
           set -euo pipefail
           case "$SOURCE_ID/$SOURCE_REPO/$REF" in
             MATERIALZ_RENDER_SERVER/jianzhichun/materialz-render-server/f1c186691b1fb5089c855aac0fa9fe016798965f) ;;
-            ELECZ_RENDER_SERVER/jianzhichun/elecz-render-server/a609e92b590528b79529d8c528f9604651acf7c9) ;;
+            # ElecZ: one line per allowed commit, with the upstream it must carry and the archive ci/build.sh names
+            ELECZ_RENDER_SERVER/jianzhichun/elecz-render-server/a609e92b590528b79529d8c528f9604651acf7c9)
+              upstream=606abbce58cffa2cbd1d3d02db701a2f5ef49f97; archive=elecz-render-server-606abbce5-ga609e92-macos-arm64 ;;
+            ELECZ_RENDER_SERVER/jianzhichun/elecz-render-server/33332528cd10c3c02f653c8b13a3f33be68bfa04)
+              upstream=1534b6119ed3fc464086ffbf999977f2e9b9a760; archive=elecz-render-server-1534b6119-g3333252-macos-arm64 ;;
             *) exit 1 ;;
           esac
+          if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then
+            printf 'ELECZ_UPSTREAM=%s\nELECZ_ARCHIVE=%s\n' "$upstream" "$archive" >> "$GITHUB_ENV"
+          fi
           test "$TARGET" = macos-arm64-native && test -z "$EXTRA"
           test "$(uname -m)" = arm64 && test "$(uname -s)" = Darwin
           test "${RUNNER_DEBUG:-0}" != 1
@@ -325,7 +332,7 @@ jobs:
         if: inputs.id == 'ELECZ_RENDER_SERVER'
         with:
           repository: jianzhichun/elecz-render-server
-          ref: a609e92b590528b79529d8c528f9604651acf7c9
+          ref: ${{ inputs.ref }}
           ssh-key: ${{ secrets.SRC_KEY_ELECZ_RENDER_SERVER }}
           persist-credentials: false
           fetch-depth: 1
@@ -414,14 +421,15 @@ jobs:
           exec >/dev/null 2>&1
           umask 077
           test "$(git rev-parse HEAD)" = "$REF"
-          test "$(cat UPSTREAM_COMMIT)" = 606abbce58cffa2cbd1d3d02db701a2f5ef49f97
-          name=elecz-render-server-606abbce5-ga609e92-macos-arm64
+          test -n "${ELECZ_UPSTREAM:-}" && test -n "${ELECZ_ARCHIVE:-}"
+          test "$(cat UPSTREAM_COMMIT)" = "$ELECZ_UPSTREAM"
+          name=$ELECZ_ARCHIVE
           cd ci/out
           test -f "$name.tar.gz" && test ! -L "$name.tar.gz"
           shasum -a 256 -c SHA256SUMS.txt
-          python3 -I - "$name" <<'PY'
+          python3 -I - "$name" "$ELECZ_UPSTREAM" <<'PY'
           import hashlib, struct, sys, tarfile
-          name = sys.argv[1]
+          name, upstream = sys.argv[1], sys.argv[2].encode()
           binary = 'elecz-render-server'
           expected = {binary, binary+'.sha256', 'UPSTREAM_COMMIT', 'LICENSE-MIT', 'LICENSE-APACHE',
                       'NOTICE-modifications', 'OFL-NotoSans.txt', 'THIRD-PARTY-LICENSES.txt'}
@@ -442,7 +450,7 @@ jobs:
                   sys.exit(1)
               if read(binary+'.sha256').decode().split() != [hashlib.sha256(data).hexdigest(),binary]:
                   sys.exit(1)
-              if read('UPSTREAM_COMMIT').strip() != b'606abbce58cffa2cbd1d3d02db701a2f5ef49f97':
+              if read('UPSTREAM_COMMIT').strip() != upstream:
                   sys.exit(1)
           PY
           printf '%s\n' "$REF" > BUILD_COMMIT
