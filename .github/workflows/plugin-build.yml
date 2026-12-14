@@ -74,7 +74,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -278,7 +278,7 @@ jobs:
 
   sealed_macos:
     needs: plan
-    if: inputs.repo == 'jianzhichun/materialz-render-server' || inputs.repo == 'jianzhichun/elecz-render-server'
+    if: inputs.repo == 'jianzhichun/materialz-render-server' || inputs.repo == 'jianzhichun/elecz-render-server' || inputs.repo == 'jianzhichun/fieldz-native-private'
     runs-on: macos-15
     timeout-minutes: 180
     defaults: {run: {shell: bash}}
@@ -300,8 +300,14 @@ jobs:
               upstream=606abbce58cffa2cbd1d3d02db701a2f5ef49f97; archive=elecz-render-server-606abbce5-ga609e92-macos-arm64 ;;
             ELECZ_RENDER_SERVER/jianzhichun/elecz-render-server/33332528cd10c3c02f653c8b13a3f33be68bfa04)
               upstream=1534b6119ed3fc464086ffbf999977f2e9b9a760; archive=elecz-render-server-1534b6119-g3333252-macos-arm64 ;;
+            # FieldZ: one build makes fieldcraft-cli and fieldz-render-server
+            FIELDZ_NATIVE/jianzhichun/fieldz-native-private/2f68f33f9089ef74da48535cdb59b003ae225f6d)
+              upstream=40189b920eb77d274d3266567b6ee34d5688bbdd ;;
             *) exit 1 ;;
           esac
+          if [ "$SOURCE_ID" = FIELDZ_NATIVE ]; then
+            printf 'FIELDZ_UPSTREAM=%s\n' "$upstream" >> "$GITHUB_ENV"
+          fi
           if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then
             printf 'ELECZ_UPSTREAM=%s\nELECZ_ARCHIVE=%s\n' "$upstream" "$archive" >> "$GITHUB_ENV"
           fi
@@ -311,7 +317,7 @@ jobs:
           test -x /opt/homebrew/opt/openssl@3/bin/openssl
           git config --global core.autocrlf false
       - name: Select a Bash version with nounset support for empty argument arrays
-        if: inputs.id == 'ELECZ_RENDER_SERVER'
+        if: inputs.id == 'ELECZ_RENDER_SERVER' || inputs.id == 'FIELDZ_NATIVE'
         run: |
           set -euo pipefail
           if ! test -x /opt/homebrew/bin/bash; then
@@ -338,6 +344,16 @@ jobs:
           fetch-depth: 1
           path: src
           show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'FIELDZ_NATIVE'
+        with:
+          repository: jianzhichun/fieldz-native-private
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SRC_KEY_FIELDZ_NATIVE }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
       - name: Build only the selected native target
         working-directory: src
         run: |
@@ -346,6 +362,10 @@ jobs:
           target=macos-arm64-native
           shell=bash
           if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then
+            target=mac-arm64
+            shell=/opt/homebrew/bin/bash
+          fi
+          if [ "$SOURCE_ID" = FIELDZ_NATIVE ]; then
             target=mac-arm64
             shell=/opt/homebrew/bin/bash
           fi
@@ -455,6 +475,52 @@ jobs:
           PY
           printf '%s\n' "$REF" > BUILD_COMMIT
           COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$name.tar.gz" BUILD_COMMIT SHA256SUMS.txt
+      - name: Verify the FieldZ native archives and preserve their license files
+        if: inputs.id == 'FIELDZ_NATIVE'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >/dev/null 2>&1
+          umask 077
+          test "$(git rev-parse HEAD)" = "$REF"
+          test -n "${FIELDZ_UPSTREAM:-}"
+          cd ci/out
+          test "$(cat UPSTREAM_COMMIT)" = "$FIELDZ_UPSTREAM"
+          cli=fieldcraft-cli-0.10.1-sc0.64.0-macos-arm64
+          srv=fieldz-render-server-0.10.1-sc0.64.0-macos-arm64
+          for a in "$cli" "$srv"; do test -f "$a.tar.gz" && test ! -L "$a.tar.gz"; done
+          listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' SHA256SUMS.txt)
+          for a in "$cli" "$srv"; do printf '%s\n' "$listed" | grep -qxF "$a.tar.gz"; done
+          shasum -a 256 -c SHA256SUMS.txt
+          for pair in "$cli:fieldcraft-cli" "$srv:fieldz-render-server"; do
+            python3 -I - "${pair%%:*}" "${pair#*:}" "$FIELDZ_UPSTREAM" <<'PY'
+          import hashlib, struct, sys, tarfile
+          name, binary, upstream = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+          expected = {binary, binary+'.sha256', 'UPSTREAM_COMMIT', 'LICENSE-MIT', 'LICENSE-APACHE',
+                      'NOTICE', 'THIRD-PARTY-LICENSES.txt'}
+          with tarfile.open(name+'.tar.gz') as f:
+              remaining = {name+'/'+s for s in expected}
+              for entry in f:
+                  if entry.isdir() and entry.name == name:
+                      continue
+                  if not entry.isfile() or entry.name not in remaining:
+                      sys.exit(1)
+                  remaining.remove(entry.name)
+              if remaining:
+                  sys.exit(1)
+              def read(p):
+                  return f.extractfile(name+'/'+p).read()
+              data = read(binary)
+              if struct.unpack_from('<II', data) != (0xfeedfacf,0x0100000c) or struct.unpack_from('<I',data,12)[0] != 2:
+                  sys.exit(1)
+              if read(binary+'.sha256').decode().split() != [hashlib.sha256(data).hexdigest(),binary]:
+                  sys.exit(1)
+              if read('UPSTREAM_COMMIT').strip() != upstream:
+                  sys.exit(1)
+          PY
+          done
+          printf '%s\n' "$REF" > BUILD_COMMIT
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$cli.tar.gz" "$srv.tar.gz" BUILD_COMMIT SHA256SUMS.txt
       - name: Encrypt only the verified deliverables
         run: |
           set -euo pipefail
@@ -497,7 +563,7 @@ jobs:
           rm -f "$archive"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || 'material-arm64-sealed' }}
+          name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || inputs.id == 'FIELDZ_NATIVE' && 'fieldz-arm64-sealed' || 'material-arm64-sealed' }}
           path: ${{ runner.temp }}/sealed/arm64.cms
           retention-days: 1
           if-no-files-found: error
