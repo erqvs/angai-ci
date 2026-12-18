@@ -74,7 +74,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -278,7 +278,7 @@ jobs:
 
   sealed_macos:
     needs: plan
-    if: inputs.repo == 'jianzhichun/materialz-render-server' || inputs.repo == 'jianzhichun/elecz-render-server' || inputs.repo == 'jianzhichun/fieldz-native-private'
+    if: inputs.repo == 'jianzhichun/materialz-render-server' || inputs.repo == 'jianzhichun/elecz-render-server' || inputs.repo == 'jianzhichun/fieldz-native-private' || inputs.repo == 'jianzhichun/texturez-render-server'
     runs-on: macos-15
     timeout-minutes: 180
     defaults: {run: {shell: bash}}
@@ -303,6 +303,9 @@ jobs:
             # FieldZ: one build makes fieldcraft-cli and fieldz-render-server
             FIELDZ_NATIVE/jianzhichun/fieldz-native-private/2f68f33f9089ef74da48535cdb59b003ae225f6d)
               upstream=40189b920eb77d274d3266567b6ee34d5688bbdd ;;
+            # TextureZ: TextureCraft v0.7.4 rebased on jianzhichun/craft-render-host 92a13622; archive named by ci/build.sh
+            TEXTUREZ_RENDER_SERVER/jianzhichun/texturez-render-server/1b9a424e2edff196c77d939940bcfbb0acc2ca07)
+              archive=texturecraft-render-server-0.7.4-macos-arm64 ;;
             *) exit 1 ;;
           esac
           if [ "$SOURCE_ID" = FIELDZ_NATIVE ]; then
@@ -311,13 +314,16 @@ jobs:
           if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then
             printf 'ELECZ_UPSTREAM=%s\nELECZ_ARCHIVE=%s\n' "$upstream" "$archive" >> "$GITHUB_ENV"
           fi
+          if [ "$SOURCE_ID" = TEXTUREZ_RENDER_SERVER ]; then
+            printf 'TEXTUREZ_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+          fi
           test "$TARGET" = macos-arm64-native && test -z "$EXTRA"
           test "$(uname -m)" = arm64 && test "$(uname -s)" = Darwin
           test "${RUNNER_DEBUG:-0}" != 1
           test -x /opt/homebrew/opt/openssl@3/bin/openssl
           git config --global core.autocrlf false
       - name: Select a Bash version with nounset support for empty argument arrays
-        if: inputs.id == 'ELECZ_RENDER_SERVER' || inputs.id == 'FIELDZ_NATIVE'
+        if: inputs.id == 'ELECZ_RENDER_SERVER' || inputs.id == 'FIELDZ_NATIVE' || inputs.id == 'TEXTUREZ_RENDER_SERVER'
         run: |
           set -euo pipefail
           if ! test -x /opt/homebrew/bin/bash; then
@@ -354,6 +360,16 @@ jobs:
           fetch-depth: 1
           path: src
           show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        with:
+          repository: jianzhichun/texturez-render-server
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SRC_KEY_TEXTUREZ_RENDER_SERVER }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
       - name: Build only the selected native target
         working-directory: src
         run: |
@@ -366,6 +382,10 @@ jobs:
             shell=/opt/homebrew/bin/bash
           fi
           if [ "$SOURCE_ID" = FIELDZ_NATIVE ]; then
+            target=mac-arm64
+            shell=/opt/homebrew/bin/bash
+          fi
+          if [ "$SOURCE_ID" = TEXTUREZ_RENDER_SERVER ]; then
             target=mac-arm64
             shell=/opt/homebrew/bin/bash
           fi
@@ -521,6 +541,50 @@ jobs:
           done
           printf '%s\n' "$REF" > BUILD_COMMIT
           COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$cli.tar.gz" "$srv.tar.gz" BUILD_COMMIT SHA256SUMS.txt
+      - name: Verify the TextureZ native archive and preserve its license files
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >/dev/null 2>&1
+          umask 077
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(tr -d '[:space:]' < craft-i18n.rev)" = 3cb11a36a58c5eabfd3a768448b55fdf086885bf
+          grep -qF 'rev = "92a136227a65294dfb78b14d51c979ff0fa51929"' apps/texturecraft-render-host/Cargo.toml
+          name=${TEXTUREZ_ARCHIVE:?}
+          cd ci/out
+          test -f "$name.tar.gz" && test ! -L "$name.tar.gz"
+          python3 -I - "$name" <<'PY'
+          import hashlib, struct, sys, tarfile
+          name = sys.argv[1]
+          binary = 'texturecraft-render-server'
+          expected = {binary, binary+'.sha256', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md',
+                      'THIRD-PARTY-LICENSES.txt', 'NOTICE-render-server', 'OFL-inter.txt', 'OFL-biz-ud-pgothic.txt',
+                      'OFL-noto-sans-cjk-sc.txt', 'OFL-noto-sans-arabic.txt', 'ATTRIBUTION-craft-fonts.md', 'PROTOCOL.md'}
+          with tarfile.open(name+'.tar.gz') as f:
+              remaining = {name+'/'+s for s in expected}
+              for entry in f:
+                  if entry.isdir() and entry.name == name:
+                      continue
+                  if not entry.isfile() or entry.name not in remaining:
+                      sys.exit(1)
+                  remaining.remove(entry.name)
+              if remaining:
+                  sys.exit(1)
+              def read(p):
+                  return f.extractfile(name+'/'+p).read()
+              data = read(binary)
+              if struct.unpack_from('<II', data) != (0xfeedfacf,0x0100000c) or struct.unpack_from('<I', data, 12)[0] != 2:
+                  sys.exit(1)
+              if read(binary+'.sha256').decode().split() != [hashlib.sha256(data).hexdigest(), binary]:
+                  sys.exit(1)
+              for lic in ['OFL-inter.txt', 'OFL-biz-ud-pgothic.txt', 'OFL-noto-sans-cjk-sc.txt', 'OFL-noto-sans-arabic.txt']:
+                  if not read(lic).strip():
+                      sys.exit(1)
+          PY
+          printf '%s\n' "$REF" > BUILD_COMMIT
+          shasum -a 256 "$name.tar.gz" > SHA256SUMS.txt
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$name.tar.gz" BUILD_COMMIT SHA256SUMS.txt
       - name: Encrypt only the verified deliverables
         run: |
           set -euo pipefail
@@ -563,7 +627,7 @@ jobs:
           rm -f "$archive"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || inputs.id == 'FIELDZ_NATIVE' && 'fieldz-arm64-sealed' || 'material-arm64-sealed' }}
+          name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || inputs.id == 'FIELDZ_NATIVE' && 'fieldz-arm64-sealed' || inputs.id == 'TEXTUREZ_RENDER_SERVER' && 'texturez-arm64-sealed' || 'material-arm64-sealed' }}
           path: ${{ runner.temp }}/sealed/arm64.cms
           retention-days: 1
           if-no-files-found: error
