@@ -306,7 +306,7 @@ jobs:
             FIELDZ_NATIVE/jianzhichun/fieldz-native-private/2f68f33f9089ef74da48535cdb59b003ae225f6d)
               upstream=40189b920eb77d274d3266567b6ee34d5688bbdd ;;
             # TextureZ: TextureCraft v0.7.4 rebased on jianzhichun/craft-render-host 92a13622; archive named by ci/build.sh
-            TEXTUREZ_RENDER_SERVER/jianzhichun/texturez-render-server/1b9a424e2edff196c77d939940bcfbb0acc2ca07)
+            TEXTUREZ_RENDER_SERVER/jianzhichun/texturez-render-server/8a14a31a23e7a094219db84ce848dba530acb1a9)
               archive=texturecraft-render-server-0.7.4-macos-arm64 ;;
             *) exit 1 ;;
           esac
