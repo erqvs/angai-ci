@@ -331,6 +331,9 @@ jobs:
           test "${RUNNER_DEBUG:-0}" != 1
           test -x /opt/homebrew/opt/openssl@3/bin/openssl
           git config --global core.autocrlf false
+      - name: The Rust toolchain in use (a version, never source)
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        run: rustc --version
       - name: Select a Bash version with nounset support for empty argument arrays
         if: inputs.id == 'ELECZ_RENDER_SERVER' || inputs.id == 'FIELDZ_NATIVE' || inputs.id == 'TEXTUREZ_RENDER_SERVER'
         run: |
@@ -429,7 +432,11 @@ jobs:
             elif grep -qi 'Traceback' "$log"; then echo "Python preparation"
             elif grep -qi 'failed to download\|failed to fetch' "$log"; then echo "Dependency fetch"
             elif grep -qi 'lock file\|lockfile' "$log"; then echo "Dependency lock"
-            elif grep -qi 'error\[E\|could not compile' "$log"; then echo "Compiler"
+            elif grep -qi 'error\[E\|could not compile' "$log"; then
+              # only a fixed token and a crate name: never a source line
+              crate=$(grep -oE 'could not compile `[A-Za-z0-9_-]{1,60}`' "$log" | tail -1 | grep -oE '[A-Za-z0-9_-]{1,60}`' | tr -d '`' || true)
+              code=$(grep -oE 'error\[E[0-9]{4}\]' "$log" | sort -u | head -3 | tr '\n' ',' || true)
+              echo "Compiler ${code:-none} crate=${crate:-unknown}"
             elif grep -qi 'not found\|No such file' "$log"; then echo "Missing input"
             else echo "Build failed"
             fi
