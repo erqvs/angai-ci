@@ -291,6 +291,8 @@ jobs:
         env:
           TARGET: ${{ inputs.targets }}
           EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
+          DEP1: ${{ inputs.dep1_id }}/${{ inputs.dep1_repo }}/${{ inputs.dep1_ref }}
+          DEP2: ${{ inputs.dep2_id }}/${{ inputs.dep2_repo }}/${{ inputs.dep2_ref }}
         run: |
           set -euo pipefail
           case "$SOURCE_ID/$SOURCE_REPO/$REF" in
@@ -317,7 +319,14 @@ jobs:
           if [ "$SOURCE_ID" = TEXTUREZ_RENDER_SERVER ]; then
             printf 'TEXTUREZ_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
           fi
-          test "$TARGET" = macos-arm64-native && test -z "$EXTRA"
+          if [ "$SOURCE_ID" = TEXTUREZ_RENDER_SERVER ]; then
+            # the one private dependency (craft-render-host) is checked out read-only beside the source; nothing else may ride along
+            test "$TARGET" = macos-arm64-native
+            test "$DEP1" = "CRAFT_RENDER_HOST/jianzhichun/craft-render-host/92a136227a65294dfb78b14d51c979ff0fa51929"
+            test "$DEP2" = "//"
+          else
+            test "$TARGET" = macos-arm64-native && test -z "$EXTRA"
+          fi
           test "$(uname -m)" = arm64 && test "$(uname -s)" = Darwin
           test "${RUNNER_DEBUG:-0}" != 1
           test -x /opt/homebrew/opt/openssl@3/bin/openssl
@@ -370,6 +379,27 @@ jobs:
           fetch-depth: 1
           path: src
           show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        with:
+          repository: jianzhichun/craft-render-host
+          ref: 92a136227a65294dfb78b14d51c979ff0fa51929
+          ssh-key: ${{ secrets.SRC_KEY_CRAFT_RENDER_HOST }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: dep1
+          show-progress: false
+      - name: The dependency repository answers to its own URL
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >/dev/null 2>&1
+          r=jianzhichun/craft-render-host
+          d="$(dirname "$PWD")/dep1"
+          for u in "https://github.com/$r" "https://github.com/$r.git" "ssh://git@github.com/$r.git" "git@github.com:$r.git"; do
+            git config --global --add "url.$d/.git.insteadOf" "$u"
+          done
       - name: Build only the selected native target
         working-directory: src
         run: |
