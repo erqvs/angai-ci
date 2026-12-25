@@ -12,7 +12,7 @@ name: Plugin build
 # Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
 # MaterialZ and ElecZ use the sealed, single-target job below and never enters the public ci/out path.
 # Repositories on the SEALED_NATIVE list (the `contains(fromJSON(...))` in the build job's and sealed_native's `if`, and the id/repository pairs in
-# sealed_native's first step: FieldZ's engine, PCBZ's, SolidZ's render server, WeChatZ's and FeishuZ's runtimes) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
+# sealed_native's first step: FieldZ's engine, PCBZ's, SolidZ's render server, WeChatZ's and FeishuZ's runtimes, EarthZ's engine and web app) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
 # given at dispatch (a full sha; nothing pinned here), the artifact <name>-<target>-sealed holds one CMS-encrypted archive for the delivery key's
 # holder and nothing readable (core.shell 12-25). A repository joins by a line in each of those three places and `plugin-ci.sh add`.
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
@@ -82,7 +82,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx","jianzhichun/earthz-rustgis"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -682,7 +682,7 @@ jobs:
     # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
     # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option). PCBZ's engine joined 12-25.
     needs: plan
-    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx"]'), inputs.repo)
+    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx","jianzhichun/earthz-rustgis"]'), inputs.repo)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -711,6 +711,7 @@ jobs:
             DESIGNZ_RENDER_SERVER/jianzhichun/designz-render-server) name=designz ;;
             WECHATZ_WX/jianzhichun/wechatz-agent-wechat) name=wechatz ;;
             FEISHUZ_LARKX/jianzhichun/feishuz-larkagentx) name=feishuz; kind=python ;;
+            EARTHZ_RUSTGIS/jianzhichun/earthz-rustgis) name=earthz ;;
             *) exit 1 ;;
           esac
           printf 'name=%s\nkind=%s\n' "$name" "$kind" >> "$GITHUB_OUTPUT"
