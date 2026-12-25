@@ -11,6 +11,9 @@ name: Plugin build
 # plugin-<id>-<target> is that folder with a SHA256SUMS, public and kept one day: build outputs only, signed and published on homevm.
 # Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
 # MaterialZ and ElecZ use the sealed, single-target job below and never enters the public ci/out path.
+# FieldZ's engine (jianzhichun/fieldz-fieldcraft, id FIELDZ_FIELDCRAFT) uses `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one
+# dispatch, the commit given at dispatch (a full sha; nothing pinned here), the artifact fieldz-<target>-sealed holds one CMS-encrypted
+# archive for the delivery key's holder and nothing readable (core.shell 12-25).
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
 run-name: Plugin ${{ inputs.id }} @ ${{ inputs.ref }} (${{ inputs.targets }})
 on:
@@ -74,7 +77,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && inputs.repo != 'jianzhichun/fieldz-fieldcraft' && inputs.id != 'FIELDZ_FIELDCRAFT' && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -666,6 +669,225 @@ jobs:
         with:
           name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || inputs.id == 'FIELDZ_NATIVE' && 'fieldz-arm64-sealed' || inputs.id == 'TEXTUREZ_RENDER_SERVER' && 'texturez-arm64-sealed' || 'material-arm64-sealed' }}
           path: ${{ runner.temp }}/sealed/arm64.cms
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
+  sealed_native:
+    # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
+    # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option).
+    needs: plan
+    if: inputs.repo == 'jianzhichun/fieldz-fieldcraft' && inputs.id == 'FIELDZ_FIELDCRAFT'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
+    defaults: {run: {shell: bash}}
+    env:
+      REF: ${{ inputs.ref }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Verify private delivery constraints
+        env:
+          EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
+        run: |
+          set -euo pipefail
+          test -z "$EXTRA"                              # no dependency repository rides along: the source repository holds everything it needs
+          printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'
+          case "$TARGET/$RUNNER_OS/$RUNNER_ARCH" in
+            linux-x64/Linux/X64|win-x64/Windows/X64|mac-arm64-native/macOS/ARM64) ;;
+            *) exit 1 ;;                                # no -intel or cross builds here: what is delivered runs on the host it was built on
+          esac
+          test "${RUNNER_DEBUG:-0}" != 1
+          git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: jianzhichun/fieldz-fieldcraft
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SRC_KEY_FIELDZ_FIELDCRAFT }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
+      - name: Build the selected target
+        working-directory: src
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
+          # ci/build.sh takes the target as the product names it: mac-arm64 for the Apple-silicon runner
+          target=$TARGET; shell=bash
+          if [ "$TARGET" = mac-arm64-native ]; then
+            target=mac-arm64
+            if ! test -x /opt/homebrew/bin/bash; then HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash >/dev/null 2>&1; fi
+            shell=/opt/homebrew/bin/bash
+          fi
+          umask 077
+          log=$(mktemp "$tmp/compile.XXXXXX")
+          trap 'rm -f "$log"' EXIT
+          # no secret is in this step's environment (the deploy key lived in the checkout step only); Windows keeps its system variables
+          if [ "$RUNNER_OS" = Windows ]; then run=(env TARGET="$target" CARGO_NET_GIT_FETCH_WITH_CLI=true)
+          else run=(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CARGO_NET_GIT_FETCH_WITH_CLI=true); fi
+          if ! "${run[@]}" "$shell" ci/build.sh </dev/null >"$log" 2>&1; then
+            # Emit only a fixed classification, never lines from a private build.
+            if grep -qi 'unbound variable\|bad substitution' "$log"; then echo "Shell compatibility"
+            elif grep -qi 'Traceback' "$log"; then echo "Python preparation"
+            elif grep -qi 'failed to download\|failed to fetch\|failed to get' "$log"; then echo "Dependency fetch"
+            elif grep -qi 'lock file\|lockfile' "$log"; then echo "Dependency lock"
+            elif grep -qi 'error\[E\|could not compile' "$log"; then
+              crate=$(grep -oE 'could not compile `[A-Za-z0-9_-]{1,60}`' "$log" | tail -1 | grep -oE '[A-Za-z0-9_-]{1,60}`' | tr -d '`' || true)
+              code=$(grep -oE 'error\[E[0-9]{4}\]' "$log" | sort -u | head -3 | tr '\n' ',' || true)
+              echo "Compiler ${code:-none} crate=${crate:-unknown}"
+            elif grep -qi 'not found\|No such file' "$log"; then echo "Missing input"
+            else echo "Build failed"
+            fi
+            exit 1
+          fi
+      - name: Check dependency licenses without publishing build diagnostics
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec 3>&1 >/dev/null 2>&1
+          trap 'echo "License check failed" >&3' ERR
+          root=.
+          if [ -f ci/cargo-root ]; then root=$(tr -d '\r\n' < ci/cargo-root); fi      # the folder with the workspace's Cargo.lock (a path, never a command)
+          if ! printf '%s' "$root" | grep -Eq '^[A-Za-z0-9._/-]{1,80}$'; then exit 1; fi
+          if printf '%s' "$root" | grep -q '\.\.'; then exit 1; fi
+          test -f "$root/Cargo.lock"
+          py=$(command -v python3 || command -v python)
+          (cd "$root" && cargo metadata --format-version 1 --locked) > "$RUNNER_TEMP/meta.json"
+          "$py" -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, re, sys
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
+          ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
+          weak = re.compile(r"^(MPL-2\.0|LGPL-.*|EPL-.*|CDDL-.*)$")
+          strong = re.compile(r"^(A?GPL-.*)$")
+          rows, bad = [], []
+          for p in meta["packages"]:
+              if p.get("source") is None:      # the workspace's own crates
+                  continue
+              lic = (p.get("license") or "UNKNOWN").replace("/", " OR ")
+              alts = [[t.strip("() ") for t in a.split(" AND ")] for a in re.split(r"\s+OR\s+", lic)]
+              def rank(t):
+                  return 0 if ok.match(t) else 1 if weak.match(t) else 3 if strong.match(t) else 2
+              best = min(max(rank(t) for t in a) for a in alts)
+              rows.append({"name": p["name"], "version": p["version"], "license": p.get("license") or "UNKNOWN", "rank": best})
+              if best == 3: bad.append(f'{p["name"]} {p["version"]} ({lic})')
+          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+          if bad:
+              print("GPL/AGPL dependencies: " + "; ".join(bad), file=sys.stderr); sys.exit(1)
+          PY
+      - name: Verify the deliverables and make one archive
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec 3>&1 >/dev/null 2>&1
+          trap 'echo "Deliverable check failed" >&3' ERR
+          umask 077
+          py=$(command -v python3 || command -v python)
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
+          "$py" -I - ci/out "$REF" "$tmp/delivery.tar.gz" <<'PY'
+          import hashlib, os, sys, tarfile
+          out, ref, dest = sys.argv[1:4]
+          sums = os.path.join(out, "SHA256SUMS.txt")
+          if not os.path.isfile(sums) or os.path.islink(sums): sys.exit("no SHA256SUMS.txt")
+          listed = {}
+          for line in open(sums, encoding="utf-8").read().splitlines():
+              if not line.strip(): continue
+              digest, name = line.split(None, 1)
+              name = name.lstrip("*").strip()
+              parts = name.replace("\\", "/").split("/")
+              if len(digest) != 64 or name.startswith(("/", "\\")) or ".." in parts or ":" in name: sys.exit("bad entry")
+              listed[name] = digest.lower()
+          if not listed: sys.exit("empty list")
+          extra = {"THIRD-PARTY-LICENSES.json"}      # the license step's own output; everything else the build leaves must be listed
+          present = set()
+          for root, dirs, files in os.walk(out):
+              for d in dirs:
+                  if os.path.islink(os.path.join(root, d)): sys.exit("link")
+              for f in files:
+                  path = os.path.join(root, f)
+                  if os.path.islink(path) or not os.path.isfile(path): sys.exit("not a regular file")
+                  present.add(os.path.relpath(path, out).replace(os.sep, "/"))
+          present.discard("SHA256SUMS.txt")
+          if present - set(listed) - extra: sys.exit("unlisted file")
+          for name, digest in listed.items():
+              if name in extra: continue             # regenerated by the license step, so its listed digest is not the file's
+              path = os.path.join(out, name)
+              if not os.path.isfile(path) or os.path.islink(path): sys.exit("missing file")
+              h = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""): h.update(chunk)
+              if h.hexdigest() != digest: sys.exit("digest mismatch")
+          members = sorted(set(listed) | extra)
+          lines = []
+          for name in members:
+              h = hashlib.sha256()
+              with open(os.path.join(out, name), "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""): h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {name}\n")
+          with open(os.path.join(out, "BUILD_COMMIT"), "w", encoding="utf-8") as fh: fh.write(ref + "\n")
+          with open(sums, "w", encoding="utf-8", newline="\n") as fh: fh.write("".join(lines) + hashlib.sha256((ref + "\n").encode()).hexdigest() + "  BUILD_COMMIT\n")
+          with tarfile.open(dest, "w:gz") as tar:
+              for name in members + ["BUILD_COMMIT", "SHA256SUMS.txt"]:
+                  info = tar.gettarinfo(os.path.join(out, name), arcname=name)
+                  info.uid = info.gid = 0; info.uname = info.gname = ""; info.mtime = 0
+                  info.mode = 0o755 if info.mode & 0o111 else 0o644
+                  with open(os.path.join(out, name), "rb") as fh: tar.addfile(info, fh)
+          PY
+      - name: Encrypt only the verified deliverables
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >/dev/null 2>&1
+          trap 'echo "Seal failed" >&3' ERR
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
+          dest="$tmp/sealed"
+          mkdir "$dest"
+          openssl=openssl
+          if [ "$RUNNER_OS" = macOS ]; then openssl=/opt/homebrew/opt/openssl@3/bin/openssl; fi
+          "$openssl" version | grep -q '^OpenSSL 3\.'     # CMS AES-256-GCM is OpenSSL 3
+          cat >"$tmp/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEEzCCAnugAwIBAgIUCenDF6PmDvwsEkxqPfgyulNrrDAwDQYJKoZIhvcNAQEL
+          BQAwGTEXMBUGA1UEAwwOQnVpbGQgRGVsaXZlcnkwHhcNMjYxMjEzMTIyOTMyWhcN
+          MjcwMTEyMTIyOTMyWjAZMRcwFQYDVQQDDA5CdWlsZCBEZWxpdmVyeTCCAaIwDQYJ
+          KoZIhvcNAQEBBQADggGPADCCAYoCggGBAM5YWKDdotF7QLRgdELT+/b1VAoV8JMX
+          V46aUbmfbMIMGFhHDJXQGVbEfMVsJ/7yJIqBz4f+69ruQVATjjBtaUB2w5RjbVdC
+          AIayhLcyhHF+7p1v/YbPEEXcQbSlRIiZwVykN/gHKRyVwZ83/hmwxF6RX+F/Zbac
+          6abN11Yj9kQ20kun16rUx8AP/bGE4CoUQ9HE032L013m96Kab0VSMlJkXBJ0Gij7
+          idIiZsG2mUyGEXP5cYYvCDb7YSS2TAYLo4WnVf5mlA2ycA3m9gykQszrmpv8SPIQ
+          IxuDe5Yy4Ma7reEwtKENwvdw5gDMQW0N6eNcTYOQarPqUt2miUAnNUkSCAVRo/La
+          Gr65teCYhRPIXdLwLp0DIBlUR8wGIpBdr9rCPR1VKLVoJTnONMVqOlaYJupEodWk
+          XerfPqxpYojhwQEmyYIyqMJ+1l85MmHG388euYTwS2O9uZo6gGTE1eHUxPpr7aUB
+          9GrfHDIRKgzlfiTsValABaYMNoWwznTijwIDAQABo1MwUTAdBgNVHQ4EFgQUrgky
+          GLsSvEMATmUfmBFboyDn4qcwHwYDVR0jBBgwFoAUrgkyGLsSvEMATmUfmBFboyDn
+          4qcwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAMhEbmISRu6ld
+          1bbtye4Dv9lHyJrnRdP3vGHguqeeBznpvRU+T0r9KYSljNQ8uwD9kcZQ+q682Der
+          La105DCWUphqqsdztFtzsIiLX8nuaoOXKIza/n9+pjLSx8AefY4VkTeHY6G2MPH2
+          ADnJ47BlYrBFK6WRcZIVXjwKlaVHK/aKCO7CLZRUdchWi2lRyED4w9D6j9dVIzGc
+          4v+QPmkej+kI8P9L1rie8o3cuqSvmkxaUs18eJ+b1UyBNF6FNGKDpeMPDh5AHZGk
+          3SotXJ2M7zaQ9SPEhC7xC6B3YKoI8v4RJ/NxczJzIgv3AYgtevi/JfVpr3J1EZ4k
+          d+EoAOiw0uz6qx3kECZkrTyXK3M7OsVUVxuoNmK6XYyk2HTSQP/sXLwSmpUKjIaI
+          LtO4hDm3nSkeRk6OtHQuDdMMWCvSMZ0CiLvapLQmAsj5JB5OK0jqoKCjyhLKLGr1
+          CH/hma3migOh6em2lSSVbxzDhjyMpvi4lvF0pW3ET3AWX32KMSHz
+          -----END CERTIFICATE-----
+          CERT
+          archive="$tmp/delivery.tar.gz"
+          "$openssl" cms -encrypt -aes-256-gcm -binary -in "$archive" -outform DER \
+            -out "$dest/${TARGET}.cms" -recip "$tmp/recipient.pem" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$dest/${TARGET}.cms"
+          rm -f "$archive"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fieldz-${{ matrix.target }}-sealed
+          path: ${{ runner.temp }}/sealed/${{ matrix.target }}.cms
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
