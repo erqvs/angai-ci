@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: erqvs/product-shell
+          repository: ${{ github.repository_owner }}/product-shell
           ssh-key: "${{ secrets.SOURCE_KEY }}"
           persist-credentials: false
           ref: "${{ inputs.ref }}"

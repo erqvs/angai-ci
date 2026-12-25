@@ -56,9 +56,9 @@ jobs:
       TARGET: "${{ matrix.target }}"
     steps:
       - uses: actions/checkout@v4
-        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.platform_ref }}", path: ps }
+        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.platform_ref }}", path: ps }
       - uses: actions/checkout@v4
-        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.line_ref }}", path: line }
+        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.line_ref }}", path: line }
       - name: The line is at the version asked for; its pins
         id: pins
         env: { VERSION: "${{ inputs.version }}" }

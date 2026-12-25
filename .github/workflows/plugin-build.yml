@@ -930,7 +930,7 @@ jobs:
               with open(os.path.join(out, name), "rb") as fh:
                   for chunk in iter(lambda: fh.read(1 << 20), b""): h.update(chunk)
               lines.append(f"{h.hexdigest()}  {name}\n")
-          with open(os.path.join(out, "BUILD_COMMIT"), "w", encoding="utf-8") as fh: fh.write(ref + "\n")
+          with open(os.path.join(out, "BUILD_COMMIT"), "w", encoding="utf-8", newline="\n") as fh: fh.write(ref + "\n")
           with open(sums, "w", encoding="utf-8", newline="\n") as fh: fh.write("".join(lines) + hashlib.sha256((ref + "\n").encode()).hexdigest() + "  BUILD_COMMIT\n")
           with tarfile.open(dest, "w:gz") as tar:
               for name in members + ["BUILD_COMMIT", "SHA256SUMS.txt"]:

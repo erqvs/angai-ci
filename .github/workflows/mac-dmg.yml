@@ -24,7 +24,7 @@ jobs:
     env: { URL: "${{ inputs.url }}", SHA: "${{ inputs.sha256 }}" }
     steps:
       - uses: actions/checkout@v4
-        with: { repository: erqvs/product-shell, ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: main, sparse-checkout: kit/release }
+        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: main, sparse-checkout: kit/release }
       - name: Download the released zip and check its sha256
         run: |
           set -euo pipefail
