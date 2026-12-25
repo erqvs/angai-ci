@@ -748,7 +748,10 @@ jobs:
           else run=(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CARGO_NET_GIT_FETCH_WITH_CLI=true); fi
           if ! "${run[@]}" "$shell" ci/build.sh </dev/null >"$log" 2>&1; then
             # Emit only a fixed classification, never lines from a private build.
-            if grep -qi 'unbound variable\|bad substitution' "$log"; then echo "Shell compatibility"
+            # ci/build.sh may name the stage it failed in: a line `ci-fail: <word>` (lowercase letters, digits, dashes; at most 40), nothing else of it is shown
+            stage=$(grep -aoE '^ci-fail: [a-z][a-z0-9-]{0,39}$' "$log" | tail -1 || true)
+            if [ -n "$stage" ]; then echo "$stage"
+            elif grep -qi 'unbound variable\|bad substitution' "$log"; then echo "Shell compatibility"
             elif grep -qi 'Traceback' "$log"; then echo "Python preparation"
             elif grep -qi 'failed to download\|failed to fetch\|failed to get' "$log"; then echo "Dependency fetch"
             elif grep -qi 'lock file\|lockfile' "$log"; then echo "Dependency lock"
