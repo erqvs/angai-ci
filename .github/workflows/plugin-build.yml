@@ -11,9 +11,10 @@ name: Plugin build
 # plugin-<id>-<target> is that folder with a SHA256SUMS, public and kept one day: build outputs only, signed and published on homevm.
 # Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
 # MaterialZ and ElecZ use the sealed, single-target job below and never enters the public ci/out path.
-# FieldZ's engine (jianzhichun/fieldz-fieldcraft, id FIELDZ_FIELDCRAFT) uses `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one
-# dispatch, the commit given at dispatch (a full sha; nothing pinned here), the artifact fieldz-<target>-sealed holds one CMS-encrypted
-# archive for the delivery key's holder and nothing readable (core.shell 12-25).
+# Repositories on the SEALED_NATIVE list (the `contains(fromJSON(...))` in the build job's and sealed_native's `if`, and the id/repository pairs in
+# sealed_native's first step: FieldZ's engine, PCBZ's) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
+# given at dispatch (a full sha; nothing pinned here), the artifact <name>-<target>-sealed holds one CMS-encrypted archive for the delivery key's
+# holder and nothing readable (core.shell 12-25). A repository joins by a line in each of those three places and `plugin-ci.sh add`.
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
 run-name: Plugin ${{ inputs.id }} @ ${{ inputs.ref }} (${{ inputs.targets }})
 on:
@@ -77,7 +78,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && inputs.repo != 'jianzhichun/fieldz-fieldcraft' && inputs.id != 'FIELDZ_FIELDCRAFT' && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -675,9 +676,9 @@ jobs:
 
   sealed_native:
     # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
-    # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option).
+    # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option). PCBZ's engine joined 12-25.
     needs: plan
-    if: inputs.repo == 'jianzhichun/fieldz-fieldcraft' && inputs.id == 'FIELDZ_FIELDCRAFT'
+    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine"]'), inputs.repo)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -690,11 +691,20 @@ jobs:
       TARGET: ${{ matrix.target }}
     steps:
       - name: Verify private delivery constraints
+        id: v
         env:
+          SOURCE_ID: ${{ inputs.id }}
+          SOURCE_REPO: ${{ inputs.repo }}
           EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
         run: |
           set -euo pipefail
           test -z "$EXTRA"                              # no dependency repository rides along: the source repository holds everything it needs
+          case "$SOURCE_ID/$SOURCE_REPO" in             # the pairs (and the name of the artifact) a repository gets; the secret is SRC_KEY_<id>
+            FIELDZ_FIELDCRAFT/jianzhichun/fieldz-fieldcraft) name=fieldz ;;
+            PCBZ_ENGINE/jianzhichun/pcbz-engine) name=pcbz ;;
+            *) exit 1 ;;
+          esac
+          echo "name=$name" >> "$GITHUB_OUTPUT"
           printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'
           case "$TARGET/$RUNNER_OS/$RUNNER_ARCH" in
             linux-x64/Linux/X64|win-x64/Windows/X64|mac-arm64-native/macOS/ARM64) ;;
@@ -704,9 +714,9 @@ jobs:
           git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          repository: jianzhichun/fieldz-fieldcraft
+          repository: ${{ inputs.repo }}
           ref: ${{ inputs.ref }}
-          ssh-key: ${{ secrets.SRC_KEY_FIELDZ_FIELDCRAFT }}
+          ssh-key: ${{ secrets[format('SRC_KEY_{0}', inputs.id)] }}
           persist-credentials: false
           fetch-depth: 1
           path: src
@@ -886,7 +896,7 @@ jobs:
           rm -f "$archive"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: fieldz-${{ matrix.target }}-sealed
+          name: ${{ steps.v.outputs.name }}-${{ matrix.target }}-sealed
           path: ${{ runner.temp }}/sealed/${{ matrix.target }}.cms
           retention-days: 1
           if-no-files-found: error
