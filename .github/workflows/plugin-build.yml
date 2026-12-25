@@ -12,7 +12,7 @@ name: Plugin build
 # Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
 # MaterialZ and ElecZ use the sealed, single-target job below and never enters the public ci/out path.
 # Repositories on the SEALED_NATIVE list (the `contains(fromJSON(...))` in the build job's and sealed_native's `if`, and the id/repository pairs in
-# sealed_native's first step: FieldZ's engine, PCBZ's) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
+# sealed_native's first step: FieldZ's engine, PCBZ's, SolidZ's render server) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
 # given at dispatch (a full sha; nothing pinned here), the artifact <name>-<target>-sealed holds one CMS-encrypted archive for the delivery key's
 # holder and nothing readable (core.shell 12-25). A repository joins by a line in each of those three places and `plugin-ci.sh add`.
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
@@ -25,6 +25,7 @@ on:
       ref: { description: "full commit sha to build", required: true }
       targets: { description: "targets, comma separated", default: "linux-x64", required: true }
       linux_runner: { description: "runner of the linux-x64 target: ubuntu-24.04 (glibc 2.39, default) or ubuntu-22.04 (glibc 2.35: the build hosts on Debian 12, glibc 2.36, can run what it builds)", default: "ubuntu-24.04" }
+      win_runner: { description: "runner of the win-x64 target: windows-2022 (default) or windows-2025 (a build that needs the newer image)", default: "windows-2022" }
       pyapp: { description: "true for a Python application packaged with PyInstaller: its ci/build.sh writes ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json); GPL/AGPL/PolyForm-Noncommercial stops the build; a fat (universal2) binary is allowed if it has the target CPU", default: "false" }
       allow_license_pkgs: { description: "pyapp only: comma separated package names whose licence line is allowed to be exactly 'PolyForm-Noncommercial[-1.0.0] AND MIT' (a written or verified grant of the owner of the product; the list is given here, never read from the plugin's own repository). Any other package, or the same one with another licence, still stops the build", default: "" }
       python: { description: "Python version for ci/build.sh (actions/setup-python), empty: the runner's own", default: "" }
@@ -53,6 +54,7 @@ jobs:
           IN_REFS: "${{ inputs.ref }} ${{ inputs.dep1_ref }} ${{ inputs.dep2_ref }}"
           IN_TARGETS: "${{ inputs.targets }}"
           IN_LINUX: "${{ inputs.linux_runner }}"
+          IN_WIN: "${{ inputs.win_runner }}"
         run: |
           python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os, re
@@ -68,7 +70,9 @@ jobs:
           # either spelling of a target is taken and handed to ci/build.sh as written ($TARGET): win-x64 / windows-x64, mac-arm64 / macos-arm64
           if os.environ["IN_LINUX"] not in ("ubuntu-24.04", "ubuntu-22.04"):
               raise SystemExit("linux_runner is ubuntu-24.04 or ubuntu-22.04")
-          runners = {"linux-x64": os.environ["IN_LINUX"], "win-x64": "windows-2022", "windows-x64": "windows-2022",
+          if os.environ["IN_WIN"] not in ("windows-2022", "windows-2025"):
+              raise SystemExit("win_runner is windows-2022 or windows-2025")
+          runners = {"linux-x64": os.environ["IN_LINUX"], "win-x64": os.environ["IN_WIN"], "windows-x64": os.environ["IN_WIN"],
                      "mac-x64": "macos-15-intel", "macos-x64": "macos-15-intel", "mac-arm64": "macos-15-intel", "macos-arm64": "macos-15-intel",
                      "mac-arm64-native": "macos-15", "macos-arm64-native": "macos-15"}   # -native: an Apple-silicon runner, for what cannot be cross-compiled (PyInstaller)
           ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
@@ -78,7 +82,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -678,9 +682,9 @@ jobs:
     # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
     # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option). PCBZ's engine joined 12-25.
     needs: plan
-    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine"]'), inputs.repo)
+    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server"]'), inputs.repo)
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
@@ -702,6 +706,7 @@ jobs:
           case "$SOURCE_ID/$SOURCE_REPO" in             # the pairs (and the name of the artifact) a repository gets; the secret is SRC_KEY_<id>
             FIELDZ_FIELDCRAFT/jianzhichun/fieldz-fieldcraft) name=fieldz ;;
             PCBZ_ENGINE/jianzhichun/pcbz-engine) name=pcbz ;;
+            SOLIDZ_RENDER_SERVER/jianzhichun/solidz-render-server) name=solidz ;;
             *) exit 1 ;;
           esac
           echo "name=$name" >> "$GITHUB_OUTPUT"
