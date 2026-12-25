@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ref: { description: "product-shell commit (full sha, on main)", required: true }
-      targets: { description: "mac, win, linux or a combination such as both", default: mac, required: true }
+      targets: { description: "mac, win, linux, linux-host or a combination such as both", default: mac, required: true }
 permissions: { contents: read }
 
 jobs:
@@ -39,6 +39,19 @@ jobs:
       - run: cp target/release/product-shell product-shell-linux-x64 && sha256sum product-shell-linux-x64
       - uses: actions/upload-artifact@v4
         with: { name: product-shell-linux-x64, path: product-shell-linux-x64, retention-days: 7 }
+
+  linux-host:      # a Linux site's shell without a window (linux-host/, docs/linux-site.md): static, so it runs on any distribution
+    if: inputs.targets == 'linux-host'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools && rustup target add x86_64-unknown-linux-musl
+      - run: cd linux-host && cargo test --release --locked --target x86_64-unknown-linux-musl && cargo build --release --locked --target x86_64-unknown-linux-musl
+      - run: cp linux-host/target/x86_64-unknown-linux-musl/release/product-linux-host . && sha256sum product-linux-host
+      - uses: actions/upload-artifact@v4
+        with: { name: product-linux-host, path: product-linux-host, retention-days: 7 }
 
   win:
     if: inputs.targets == 'win' || inputs.targets == 'both'

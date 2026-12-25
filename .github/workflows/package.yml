@@ -79,13 +79,13 @@ jobs:
           set -euo pipefail
           S=$RUNNER_TEMP/shell; mkdir -p "$S"
           gh release download "$SHELL_TAG" -R "$GITHUB_REPOSITORY" -D "$S"
-          (cd "$S" && sha256sum -c SHA256SUMS) && chmod +x "$S/product-shell-mac-arm64"
+          (cd "$S" && sha256sum -c SHA256SUMS) && chmod +x "$S"/product-*
       - name: Package (unsigned)
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q "cryptography>=42"
           UNSIGNED=1 PYBUILD="$RUNNER_TEMP/py/bin/python" CACHE="$RUNNER_TEMP/cache" STAGE="$RUNNER_TEMP/stage" \
-            SHELL_EXE="$RUNNER_TEMP/shell/product-shell-win-x64.exe" SHELL_BIN="$RUNNER_TEMP/shell/product-shell-mac-arm64" \
+            SHELL_EXE="$RUNNER_TEMP/shell/product-shell-win-x64.exe" SHELL_BIN="$RUNNER_TEMP/shell/product-shell-mac-arm64" LINUX_HOST="$RUNNER_TEMP/shell/product-linux-host" \
             ps/kit/build/package.sh "$PRODUCT" "$TARGET"
       - name: The staged tree as a tar, with its sha256 and unsigned record
         id: out
@@ -93,7 +93,7 @@ jobs:
           set -euo pipefail
           mf() { node ps/kit/build/manifest.mjs "$PRODUCT" "$@"; }
           ID=$(mf get id) NAME=$(mf get name) VER=$(tr -d '[:space:]' < "$PRODUCT/VERSION")
-          case "$TARGET" in win-*) REC=$NAME-$VER/app/lifecycle/release.json ;; *) REC=$NAME-$VER/$NAME.app/Contents/Resources/app/lifecycle/release.json ;; esac
+          case "$TARGET" in win-*|linux-*) REC=$NAME-$VER/app/lifecycle/release.json ;; *) REC=$NAME-$VER/$NAME.app/Contents/Resources/app/lifecycle/release.json ;; esac
           O=$RUNNER_TEMP/out; mkdir -p "$O"; T=$NAME-$VER-$TARGET.tree.tar
           tar -C "$RUNNER_TEMP/stage" -cf "$O/$T" "$NAME-$VER"
           (cd "$O" && sha256sum "$T" > "$T.sha256") && cp "$RUNNER_TEMP/stage/$REC" "$O/record.json"
