@@ -82,7 +82,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -682,7 +682,7 @@ jobs:
     # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
     # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option). PCBZ's engine joined 12-25.
     needs: plan
-    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx"]'), inputs.repo)
+    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx"]'), inputs.repo)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -708,6 +708,7 @@ jobs:
             FIELDZ_FIELDCRAFT/jianzhichun/fieldz-fieldcraft) name=fieldz ;;
             PCBZ_ENGINE/jianzhichun/pcbz-engine) name=pcbz ;;
             SOLIDZ_RENDER_SERVER/jianzhichun/solidz-render-server) name=solidz ;;
+            DESIGNZ_RENDER_SERVER/jianzhichun/designz-render-server) name=designz ;;
             WECHATZ_WX/jianzhichun/wechatz-agent-wechat) name=wechatz ;;
             FEISHUZ_LARKX/jianzhichun/feishuz-larkagentx) name=feishuz; kind=python ;;
             *) exit 1 ;;
