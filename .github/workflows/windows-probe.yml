@@ -34,15 +34,29 @@ jobs:
           $exe = Join-Path $env:RUNNER_TEMP 'probe.exe'
           $parts = @(Get-ChildItem -File -Filter 'part-??' | Sort-Object Name)
           if ($parts.Count -lt 1 -or $parts.Count -gt 11) { throw 'wrong part count' }
-          $dest = [IO.File]::Open($exe, [IO.FileMode]::CreateNew)
+          $packed = Test-Path -LiteralPath './gzip' -PathType Leaf
+          $payload = if ($packed) { "$exe.gz" } else { $exe }
+          $dest = [IO.File]::Open($payload, [IO.FileMode]::CreateNew)
           try {
             for ($i=0; $i -lt $parts.Count; $i++) {
               $part = $parts[$i]
-              if ($part.Name -cne ('part-{0:D2}' -f $i) -or $part.Length -gt 48MB) { throw 'invalid part' }
+              if ($part.Name -cne ('part-{0:D2}' -f $i) -or $part.Length -gt 48MB -or ($dest.Length + $part.Length) -gt 512MB) { throw 'invalid part' }
               $src = $part.OpenRead()
               try { $src.CopyTo($dest) } finally { $src.Dispose() }
             }
           } finally { $dest.Dispose() }
+          if ($packed) {
+            $src = [IO.File]::OpenRead($payload)
+            $gz = [IO.Compression.GZipStream]::new($src, [IO.Compression.CompressionMode]::Decompress)
+            $dest = [IO.File]::Open($exe, [IO.FileMode]::CreateNew)
+            try {
+              $buffer = [byte[]]::new(1MB)
+              while (($n = $gz.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                if (($dest.Length + $n) -gt 1GB) { throw 'expanded probe too large' }
+                $dest.Write($buffer, 0, $n)
+              }
+            } finally { $dest.Dispose(); $gz.Dispose(); $src.Dispose() }
+          }
           if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $env:DIGEST) { throw 'wrong executable' }
           Write-Host "verified SHA256 $env:DIGEST"
           function Test-Run([string]$arguments) {
