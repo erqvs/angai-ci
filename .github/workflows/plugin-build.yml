@@ -39,6 +39,34 @@ on:
       dep2_id: { description: "key id of a second dependency repository (optional)", default: "" }
       dep2_repo: { description: "owner/name of the second dependency repository", default: "" }
       dep2_ref: { description: "full commit sha of the second dependency", default: "" }
+env:
+  # The delivery certificate every encrypted result is sealed to: public, here only. Its key is on homevm (kit/release/sealed-receive.sh, which
+  # opens what earlier certificates sealed too). To change it: make the pair there, put the new certificate here (kit/release/sealed-key.sh).
+  RECIPIENT: |
+    -----BEGIN CERTIFICATE-----
+    MIIEEzCCAnugAwIBAgIUJ3nM7Tudld4S48mpzZNLcqjqNlIwDQYJKoZIhvcNAQEL
+    BQAwGTEXMBUGA1UEAwwOQnVpbGQgRGVsaXZlcnkwHhcNMjYxMjI2MDUyNjI1WhcN
+    MjgxMjI1MDUyNjI1WjAZMRcwFQYDVQQDDA5CdWlsZCBEZWxpdmVyeTCCAaIwDQYJ
+    KoZIhvcNAQEBBQADggGPADCCAYoCggGBAMzK33+6uZK4/HAJg2bZlPNY3WWbyiFf
+    l3aVuxeAtS/+Ca97CFsa9crz3QaWXA2ulJeKXW8lMowutodT7MdrPqhT+bbAtSPW
+    pN3LU57wHywVJMhBw/Bhxry00UkfXgvtFJskotlgEsY1Uovqx7lkg/FPEhJr1xVP
+    Pq0tZw0vuUAqwk+6EPyHTU8Kdh2ytdOZwkO4CfC00RL0lzyL26ULRsZ//wPGhFqT
+    QKdAjXDRxWujro2oTCH2Fothyb7a0rlc0qKOvjSGOjqtc7btBWkOKjo6xV8jt5SV
+    3CQLCYY2Pmt11CvGWv/kPSrYuz292UDDN0mxilkfo5AxQgwwgh+4UzCUd1lDNeY6
+    UpgrYXTrFTb6GRlJniABbGTKGl/CNxueKHlpsCOqqWRS1A72Z1ZZbsrjNYuahBBQ
+    2ctmAQoh5ScPVjYrTLIFo3cKXROSgkh0RyPg4syx492JHBujx59eb4WIT4UKZ6dr
+    LcYPEje/s0OmwoOYPsPL+PjJB/oC966bQwIDAQABo1MwUTAdBgNVHQ4EFgQUuVNZ
+    PSewn1c71UI70TG17Xj6YKQwHwYDVR0jBBgwFoAUuVNZPSewn1c71UI70TG17Xj6
+    YKQwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEASem/Oxul4lo5
+    txtnehPR6vX/0z39L4kkAAd0gBFgSV7i5YmcXyufP77T2PKOaYrDZyXbO2xJ7pGa
+    6O+LcxftP3Q7i6gtV5dtAF0ziVfyFGI6o+FJOnSjMLBOYmHQ/qTLEcpb0TXUJvTv
+    cu/IcGhFA5AScUGjTPMe9oSCQ7bTcA/l9IlDFlBefXkE5zYtpFTH6Up3aF1JJ9Hv
+    sW1OkDLfkz8O/nox3HR0nrm565qCPVyfM3giJFPH92e2ASi+IWm+tU6GKsOsp/iz
+    /mbEC8ET5Zcepl8VbQElmPXo04/baxr54I2B79/jvGRETvu94LQRsRSs+0gzElYv
+    B7BiJ0GKTvHhL0qhmQVaTTJlzjEr2oHS1a35XM+1qOIgJLzhFHM6rb7k9FwKKA2f
+    OBIAvMWABujI4777awEYI9QJge0BxgLBB0H+Dkhb3jdPgxB4gkr5J/2/qV01NAAt
+    XSpRNUJaalYCGO2M3+nNT8Scv+XBO3DQwt3sVCvsj+x4rk8G1u4e
+    -----END CERTIFICATE-----
 permissions: { contents: read }
 
 jobs:
@@ -405,7 +433,7 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          exec >/dev/null 2>&1
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
           r=jianzhichun/craft-render-host
           d="$(dirname "$PWD")/dep1"
           for u in "https://github.com/$r" "https://github.com/$r.git" "ssh://git@github.com/$r.git" "git@github.com:$r.git"; do
@@ -431,8 +459,7 @@ jobs:
             shell=/opt/homebrew/bin/bash
           fi
           umask 077
-          log=$(mktemp "$RUNNER_TEMP/compile.XXXXXX")
-          trap 'unlink "$log"' EXIT
+          log=$RUNNER_TEMP/private.log; : > "$log"          # kept on the runner: sealed below when something fails
           if ! env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" TARGET="$target" \
             CARGO_NET_GIT_FETCH_WITH_CLI=true "$shell" ci/build.sh </dev/null >"$log" 2>&1; then
             # Emit only a fixed classification, never lines from a private build.
@@ -454,7 +481,7 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          exec >/dev/null 2>&1
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
           test -f Cargo.lock
           cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
           python3 -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
@@ -488,7 +515,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          exec >/dev/null 2>&1
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
           bin=materialz-render-server
           test "$(cat BUILD_COMMIT)" = f1c186691b1fb5089c855aac0fa9fe016798965f
           test "$(cat UPSTREAM_COMMIT)" = c913d46dd0d04061be13b885212dc366e6a89123
@@ -503,7 +530,7 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          exec >/dev/null 2>&1
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
           umask 077
           test "$(git rev-parse HEAD)" = "$REF"
           test -n "${ELECZ_UPSTREAM:-}" && test -n "${ELECZ_ARCHIVE:-}"
@@ -545,7 +572,7 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          exec >/dev/null 2>&1
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
           umask 077
           test "$(git rev-parse HEAD)" = "$REF"
           test -n "${FIELDZ_UPSTREAM:-}"
@@ -591,7 +618,7 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          exec >/dev/null 2>&1
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
           umask 077
           test "$(git rev-parse HEAD)" = "$REF"
           test "$(tr -d '[:space:]' < craft-i18n.rev)" = 3cb11a36a58c5eabfd3a768448b55fdf086885bf
@@ -634,36 +661,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          exec >/dev/null 2>&1
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
           dest="$RUNNER_TEMP/sealed"
           mkdir "$dest"
           openssl=/opt/homebrew/opt/openssl@3/bin/openssl
-          cat >"$RUNNER_TEMP/recipient.pem" <<'CERT'
-          -----BEGIN CERTIFICATE-----
-          MIIEEzCCAnugAwIBAgIUCenDF6PmDvwsEkxqPfgyulNrrDAwDQYJKoZIhvcNAQEL
-          BQAwGTEXMBUGA1UEAwwOQnVpbGQgRGVsaXZlcnkwHhcNMjYxMjEzMTIyOTMyWhcN
-          MjcwMTEyMTIyOTMyWjAZMRcwFQYDVQQDDA5CdWlsZCBEZWxpdmVyeTCCAaIwDQYJ
-          KoZIhvcNAQEBBQADggGPADCCAYoCggGBAM5YWKDdotF7QLRgdELT+/b1VAoV8JMX
-          V46aUbmfbMIMGFhHDJXQGVbEfMVsJ/7yJIqBz4f+69ruQVATjjBtaUB2w5RjbVdC
-          AIayhLcyhHF+7p1v/YbPEEXcQbSlRIiZwVykN/gHKRyVwZ83/hmwxF6RX+F/Zbac
-          6abN11Yj9kQ20kun16rUx8AP/bGE4CoUQ9HE032L013m96Kab0VSMlJkXBJ0Gij7
-          idIiZsG2mUyGEXP5cYYvCDb7YSS2TAYLo4WnVf5mlA2ycA3m9gykQszrmpv8SPIQ
-          IxuDe5Yy4Ma7reEwtKENwvdw5gDMQW0N6eNcTYOQarPqUt2miUAnNUkSCAVRo/La
-          Gr65teCYhRPIXdLwLp0DIBlUR8wGIpBdr9rCPR1VKLVoJTnONMVqOlaYJupEodWk
-          XerfPqxpYojhwQEmyYIyqMJ+1l85MmHG388euYTwS2O9uZo6gGTE1eHUxPpr7aUB
-          9GrfHDIRKgzlfiTsValABaYMNoWwznTijwIDAQABo1MwUTAdBgNVHQ4EFgQUrgky
-          GLsSvEMATmUfmBFboyDn4qcwHwYDVR0jBBgwFoAUrgkyGLsSvEMATmUfmBFboyDn
-          4qcwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAMhEbmISRu6ld
-          1bbtye4Dv9lHyJrnRdP3vGHguqeeBznpvRU+T0r9KYSljNQ8uwD9kcZQ+q682Der
-          La105DCWUphqqsdztFtzsIiLX8nuaoOXKIza/n9+pjLSx8AefY4VkTeHY6G2MPH2
-          ADnJ47BlYrBFK6WRcZIVXjwKlaVHK/aKCO7CLZRUdchWi2lRyED4w9D6j9dVIzGc
-          4v+QPmkej+kI8P9L1rie8o3cuqSvmkxaUs18eJ+b1UyBNF6FNGKDpeMPDh5AHZGk
-          3SotXJ2M7zaQ9SPEhC7xC6B3YKoI8v4RJ/NxczJzIgv3AYgtevi/JfVpr3J1EZ4k
-          d+EoAOiw0uz6qx3kECZkrTyXK3M7OsVUVxuoNmK6XYyk2HTSQP/sXLwSmpUKjIaI
-          LtO4hDm3nSkeRk6OtHQuDdMMWCvSMZ0CiLvapLQmAsj5JB5OK0jqoKCjyhLKLGr1
-          CH/hma3migOh6em2lSSVbxzDhjyMpvi4lvF0pW3ET3AWX32KMSHz
-          -----END CERTIFICATE-----
-          CERT
+          printf '%s' "$RECIPIENT" > "$RUNNER_TEMP/recipient.pem"
           archive="$RUNNER_TEMP/arm64.tar.gz"
           "$openssl" cms -encrypt -aes-256-gcm -binary -in "$archive" -outform DER \
             -out "$dest/arm64.cms" -recip "$RUNNER_TEMP/recipient.pem" \
@@ -675,6 +677,30 @@ jobs:
           name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || inputs.id == 'FIELDZ_NATIVE' && 'fieldz-arm64-sealed' || inputs.id == 'TEXTUREZ_RENDER_SERVER' && 'texturez-arm64-sealed' || 'material-arm64-sealed' }}
           path: ${{ runner.temp }}/sealed/arm64.cms
           retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Seal the full log of a failed build (private; only the delivery key opens it)
+        id: log
+        if: ${{ failure() || cancelled() }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          tmp=$RUNNER_TEMP
+          test -s "$tmp/private.log" || exit 0
+          mkdir "$tmp/sealed-log"
+          tail -c 50000000 "$tmp/private.log" | gzip -c > "$tmp/private.log.gz"
+          printf '%s' "$RECIPIENT" > "$tmp/recipient.pem"
+          /opt/homebrew/opt/openssl@3/bin/openssl cms -encrypt -aes-256-gcm -binary -in "$tmp/private.log.gz" -outform DER \
+            -out "$tmp/sealed-log/arm64.log.cms" -recip "$tmp/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          rm -f "$tmp/private.log" "$tmp/private.log.gz"
+          echo made=1 >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ (failure() || cancelled()) && steps.log.outputs.made == '1' }}
+        with:
+          name: sealed-arm64-log
+          path: ${{ runner.temp }}/sealed-log/arm64.log.cms
+          retention-days: 3
           if-no-files-found: error
           compression-level: 0
 
@@ -734,32 +760,7 @@ jobs:
           set -euo pipefail
           tmp=$RUNNER_TEMP
           if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -m "$RUNNER_TEMP"); fi
-          cat >"$tmp/recipient.pem" <<'CERT'
-          -----BEGIN CERTIFICATE-----
-          MIIEEzCCAnugAwIBAgIUCenDF6PmDvwsEkxqPfgyulNrrDAwDQYJKoZIhvcNAQEL
-          BQAwGTEXMBUGA1UEAwwOQnVpbGQgRGVsaXZlcnkwHhcNMjYxMjEzMTIyOTMyWhcN
-          MjcwMTEyMTIyOTMyWjAZMRcwFQYDVQQDDA5CdWlsZCBEZWxpdmVyeTCCAaIwDQYJ
-          KoZIhvcNAQEBBQADggGPADCCAYoCggGBAM5YWKDdotF7QLRgdELT+/b1VAoV8JMX
-          V46aUbmfbMIMGFhHDJXQGVbEfMVsJ/7yJIqBz4f+69ruQVATjjBtaUB2w5RjbVdC
-          AIayhLcyhHF+7p1v/YbPEEXcQbSlRIiZwVykN/gHKRyVwZ83/hmwxF6RX+F/Zbac
-          6abN11Yj9kQ20kun16rUx8AP/bGE4CoUQ9HE032L013m96Kab0VSMlJkXBJ0Gij7
-          idIiZsG2mUyGEXP5cYYvCDb7YSS2TAYLo4WnVf5mlA2ycA3m9gykQszrmpv8SPIQ
-          IxuDe5Yy4Ma7reEwtKENwvdw5gDMQW0N6eNcTYOQarPqUt2miUAnNUkSCAVRo/La
-          Gr65teCYhRPIXdLwLp0DIBlUR8wGIpBdr9rCPR1VKLVoJTnONMVqOlaYJupEodWk
-          XerfPqxpYojhwQEmyYIyqMJ+1l85MmHG388euYTwS2O9uZo6gGTE1eHUxPpr7aUB
-          9GrfHDIRKgzlfiTsValABaYMNoWwznTijwIDAQABo1MwUTAdBgNVHQ4EFgQUrgky
-          GLsSvEMATmUfmBFboyDn4qcwHwYDVR0jBBgwFoAUrgkyGLsSvEMATmUfmBFboyDn
-          4qcwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAMhEbmISRu6ld
-          1bbtye4Dv9lHyJrnRdP3vGHguqeeBznpvRU+T0r9KYSljNQ8uwD9kcZQ+q682Der
-          La105DCWUphqqsdztFtzsIiLX8nuaoOXKIza/n9+pjLSx8AefY4VkTeHY6G2MPH2
-          ADnJ47BlYrBFK6WRcZIVXjwKlaVHK/aKCO7CLZRUdchWi2lRyED4w9D6j9dVIzGc
-          4v+QPmkej+kI8P9L1rie8o3cuqSvmkxaUs18eJ+b1UyBNF6FNGKDpeMPDh5AHZGk
-          3SotXJ2M7zaQ9SPEhC7xC6B3YKoI8v4RJ/NxczJzIgv3AYgtevi/JfVpr3J1EZ4k
-          d+EoAOiw0uz6qx3kECZkrTyXK3M7OsVUVxuoNmK6XYyk2HTSQP/sXLwSmpUKjIaI
-          LtO4hDm3nSkeRk6OtHQuDdMMWCvSMZ0CiLvapLQmAsj5JB5OK0jqoKCjyhLKLGr1
-          CH/hma3migOh6em2lSSVbxzDhjyMpvi4lvF0pW3ET3AWX32KMSHz
-          -----END CERTIFICATE-----
-          CERT
+          printf '%s' "$RECIPIENT" > "$tmp/recipient.pem"
           cat >"$tmp/seal.sh" <<'SEAL'
           # seal.sh <openssl> <recipient.pem> <in> <out>
           set -euo pipefail
@@ -813,8 +814,7 @@ jobs:
             shell=/opt/homebrew/bin/bash
           fi
           umask 077
-          log=$(mktemp "$tmp/compile.XXXXXX")
-          trap 'rm -f "$log"' EXIT
+          log=$tmp/private.log; : > "$log"          # kept on the runner: sealed below when something fails
           # no secret is in this step's environment (the deploy key lived in the checkout step only); Windows keeps its system variables
           if [ "$RUNNER_OS" = Windows ]; then run=(env TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true)
           else run=(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true); fi
@@ -841,7 +841,7 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          exec 3>&1 >/dev/null 2>&1
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
           trap 'echo "License check failed" >&3' ERR
           py=$(command -v python3 || command -v python)
           "$py" -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
@@ -863,7 +863,7 @@ jobs:
         env: { NAME: "${{ steps.v.outputs.name }}" }
         run: |
           set -euo pipefail
-          exec 3>&1 >/dev/null 2>&1
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
           trap 'echo "License check failed" >&3' ERR
           py=$(command -v python3 || command -v python)
           "$py" -I - ci/out "$NAME" <<'PY'
@@ -888,7 +888,7 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          exec 3>&1 >/dev/null 2>&1
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
           trap 'echo "License check failed" >&3' ERR
           root=.
           if [ -f ci/cargo-root ]; then root=$(tr -d '\r\n' < ci/cargo-root); fi      # the folder with the workspace's Cargo.lock (a path, never a command)
@@ -918,12 +918,48 @@ jobs:
           if bad:
               print("GPL/AGPL dependencies: " + "; ".join(bad), file=sys.stderr); sys.exit(1)
           PY
+      - name: Every Mac program of a cross build is for Apple silicon
+        if: steps.v.outputs.test == '' && needs.plan.outputs.cross == '1' && runner.os == 'macOS'
+        working-directory: src/ci/out
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "Wrong CPU" >&3' ERR
+          python3 -I - <<'PY'
+          import os, struct, sys, tarfile, zipfile
+          seen, bad = 0, []
+          def look(label, b):
+              global seen
+              cpus = None
+              if b[:4] == b"\xcf\xfa\xed\xfe": cpus = [struct.unpack_from("<I", b, 4)[0]]
+              elif b[:4] == b"\xca\xfe\xba\xbe" and 1 <= struct.unpack_from(">I", b, 4)[0] <= 4:
+                  cpus = [struct.unpack_from(">I", b, 8 + 20 * i)[0] for i in range(struct.unpack_from(">I", b, 4)[0])]
+              if cpus is None: return
+              seen += 1
+              if cpus != [0x0100000c]: bad.append(f"{label} {[hex(c) for c in cpus]}")
+          for root, _, files in os.walk("."):
+              for f in files:
+                  p = os.path.join(root, f)
+                  if f.endswith((".tar.gz", ".tgz")):
+                      with tarfile.open(p) as t:
+                          for m in t:
+                              if m.isfile(): look(f"{p}:{m.name}", t.extractfile(m).read(4096))
+                  elif f.endswith(".zip"):
+                      with zipfile.ZipFile(p) as z:
+                          for n in z.namelist():
+                              with z.open(n) as h: look(f"{p}:{n}", h.read(4096))
+                  else:
+                      with open(p, "rb") as h: look(p, h.read(4096))
+          print(f"{seen} Mac programs")
+          if bad or not seen: sys.exit("not arm64 only: " + ("; ".join(bad) or "no program found"))
+          PY
+          echo "Apple-silicon programs only" >&3
       - name: Verify the deliverables and make one archive
         if: steps.v.outputs.test == ''
         working-directory: src
         run: |
           set -euo pipefail
-          exec 3>&1 >/dev/null 2>&1
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
           trap 'echo "Deliverable check failed" >&3' ERR
           umask 077
           py=$(command -v python3 || command -v python)
@@ -983,7 +1019,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          exec 3>&1 >/dev/null 2>&1
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
           trap 'echo "Seal failed" >&3' ERR
           tmp=$RUNNER_TEMP
           if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -m "$RUNNER_TEMP"); fi
@@ -996,5 +1032,29 @@ jobs:
           name: ${{ steps.v.outputs.name }}-${{ matrix.target }}-sealed
           path: ${{ runner.temp }}/sealed/${{ matrix.target }}.cms
           retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Seal the full log of a failed build (private; only the delivery key opens it)
+        id: log
+        if: ${{ failure() || cancelled() }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -m "$RUNNER_TEMP"); fi
+          test -n "${SEAL_OPENSSL:-}" || exit 0
+          test -s "$tmp/private.log" || exit 0
+          mkdir "$tmp/sealed-log"
+          tail -c 50000000 "$tmp/private.log" | gzip -c > "$tmp/private.log.gz"
+          bash "$tmp/seal.sh" "$SEAL_OPENSSL" "$tmp/recipient.pem" "$tmp/private.log.gz" "$tmp/sealed-log/${TARGET}.log.cms"
+          rm -f "$tmp/private.log" "$tmp/private.log.gz"
+          echo made=1 >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ (failure() || cancelled()) && steps.log.outputs.made == '1' }}
+        with:
+          name: ${{ steps.v.outputs.name }}-${{ matrix.target }}-log
+          path: ${{ runner.temp }}/sealed-log/${{ matrix.target }}.log.cms
+          retention-days: 3
           if-no-files-found: error
           compression-level: 0
