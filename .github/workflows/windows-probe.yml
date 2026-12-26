@@ -31,7 +31,18 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = (Resolve-Path .\probe.exe).Path
+          $exe = Join-Path $env:RUNNER_TEMP 'probe.exe'
+          $parts = @(Get-ChildItem -File -Filter 'part-??' | Sort-Object Name)
+          if ($parts.Count -lt 1 -or $parts.Count -gt 11) { throw 'wrong part count' }
+          $dest = [IO.File]::Open($exe, [IO.FileMode]::CreateNew)
+          try {
+            for ($i=0; $i -lt $parts.Count; $i++) {
+              $part = $parts[$i]
+              if ($part.Name -cne ('part-{0:D2}' -f $i) -or $part.Length -gt 48MB) { throw 'invalid part' }
+              $src = $part.OpenRead()
+              try { $src.CopyTo($dest) } finally { $src.Dispose() }
+            }
+          } finally { $dest.Dispose() }
           if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $env:DIGEST) { throw 'wrong executable' }
           Write-Host "verified SHA256 $env:DIGEST"
           function Test-Run([string]$arguments) {
