@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ref: { description: "product-shell commit (full sha, on main)", required: true }
-      targets: { description: "mac, win, linux, linux-host or a combination such as both", default: mac, required: true }
+      targets: { description: "mac, win, linux, linux-host, member-job or a combination such as both", default: mac, required: true }
 permissions: { contents: read }
 
 jobs:
@@ -65,3 +65,15 @@ jobs:
         run: cp target/release/product-shell.exe product-shell-win-x64.exe && sha256sum product-shell-win-x64.exe
       - uses: actions/upload-artifact@v4
         with: { name: product-shell-win-x64, path: product-shell-win-x64.exe, retention-days: 7 }
+
+  member-job:      # the LAN workbench's process keeper (plugins/lan-workspace/native/windows), beside the shell in a Windows LAN package
+    if: inputs.targets == 'member-job'
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+      - shell: pwsh
+        run: New-Item -ItemType Directory out | Out-Null; ./kit/build/member-job.ps1 -OutputDirectory out; Get-Content out/MemberJob.json
+      - uses: actions/upload-artifact@v4
+        with: { name: member-job, path: out, retention-days: 7 }
