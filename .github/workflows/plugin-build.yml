@@ -12,7 +12,7 @@ name: Plugin build
 # Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
 # MaterialZ and ElecZ use the sealed, single-target job below and never enters the public ci/out path.
 # Repositories on the SEALED_NATIVE list (the `contains(fromJSON(...))` in the build job's and sealed_native's `if`, and the id/repository pairs in
-# sealed_native's first step: FieldZ's engine, PCBZ's, SolidZ's render server, WeChatZ's, FeishuZ's and DingZ's runtimes, EarthZ's engine and web app) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
+# sealed_native's first step: FieldZ's engine, PCBZ's, SolidZ's render server, WeChatZ's, FeishuZ's, DingZ's and WhatsAppZ's runtimes, EarthZ's engine and web app) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
 # given at dispatch (a full sha; nothing pinned here), the artifact <name>-<target>-sealed holds one CMS-encrypted archive for the delivery key's
 # holder and nothing readable (core.shell 12-25). A repository joins by a line in each of those three places and `plugin-ci.sh add`.
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
@@ -82,7 +82,7 @@ jobs:
           PY
 
   build:
-    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx","jianzhichun/dingz-dingtalkagentx","jianzhichun/earthz-rustgis"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
+    if: inputs.repo != 'jianzhichun/materialz-render-server' && inputs.id != 'MATERIALZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/elecz-render-server' && inputs.id != 'ELECZ_RENDER_SERVER' && inputs.repo != 'jianzhichun/fieldz-native-private' && inputs.id != 'FIELDZ_NATIVE' && !contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx","jianzhichun/dingz-dingtalkagentx","jianzhichun/whatsappz-gowa","jianzhichun/earthz-rustgis"]'), inputs.repo) && inputs.repo != 'jianzhichun/texturez-render-server' && inputs.id != 'TEXTUREZ_RENDER_SERVER'
     needs: plan
     strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
     runs-on: ${{ matrix.runner }}
@@ -682,7 +682,7 @@ jobs:
     # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
     # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option). PCBZ's engine joined 12-25.
     needs: plan
-    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx","jianzhichun/dingz-dingtalkagentx","jianzhichun/earthz-rustgis"]'), inputs.repo)
+    if: contains(fromJSON('["jianzhichun/fieldz-fieldcraft","jianzhichun/pcbz-engine","jianzhichun/solidz-render-server","jianzhichun/designz-render-server","jianzhichun/wechatz-agent-wechat","jianzhichun/feishuz-larkagentx","jianzhichun/dingz-dingtalkagentx","jianzhichun/whatsappz-gowa","jianzhichun/earthz-rustgis"]'), inputs.repo)
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 360
     strategy:
@@ -703,7 +703,7 @@ jobs:
         run: |
           set -euo pipefail
           test -z "$EXTRA"                              # no dependency repository rides along: the source repository holds everything it needs
-          kind=rust                                     # rust: licences from cargo metadata; python: from the list ci/build.sh writes
+          kind=rust                                     # rust: licences from cargo metadata; python, go: from the list ci/build.sh writes
           case "$SOURCE_ID/$SOURCE_REPO" in             # the pairs (and the name of the artifact) a repository gets; the secret is SRC_KEY_<id>
             FIELDZ_FIELDCRAFT/jianzhichun/fieldz-fieldcraft) name=fieldz ;;
             PCBZ_ENGINE/jianzhichun/pcbz-engine) name=pcbz ;;
@@ -712,6 +712,7 @@ jobs:
             WECHATZ_WX/jianzhichun/wechatz-agent-wechat) name=wechatz ;;
             FEISHUZ_LARKX/jianzhichun/feishuz-larkagentx) name=feishuz; kind=python ;;
             DINGZ_DINGTALKX/jianzhichun/dingz-dingtalkagentx) name=dingz; kind=python ;;
+            WHATSAPPZ_GOWA/jianzhichun/whatsappz-gowa) name=whatsappz; kind=go ;;
             EARTHZ_RUSTGIS/jianzhichun/earthz-rustgis) name=earthz ;;
             *) exit 1 ;;
           esac
@@ -789,6 +790,10 @@ jobs:
           fetch-depth: 1
           path: src
           show-progress: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        # the Go that src/go.mod names, on every runner: the Mac one failed at `go env` without this (12-26). No cache: it would outlive the run in a public repository
+        if: steps.v.outputs.kind == 'go'
+        with: { go-version-file: src/src/go.mod, cache: false }
       - name: Build the selected target
         working-directory: src
         run: |
@@ -847,6 +852,32 @@ jobs:
               name, lic = str(r.get("Name") or r.get("name") or ""), str(r.get("License") or r.get("license") or "UNKNOWN").strip()
               if not name: sys.exit("a package without a name")
               if bad.search(lic) and (name.lower(), lic) not in granted: sys.exit(f"{name} ({lic})")
+          PY
+      - name: Check a Go engine's dependency licenses without publishing build diagnostics
+        if: steps.v.outputs.kind == 'go'
+        working-directory: src
+        env: { NAME: "${{ steps.v.outputs.name }}" }
+        run: |
+          set -euo pipefail
+          exec 3>&1 >/dev/null 2>&1
+          trap 'echo "License check failed" >&3' ERR
+          py=$(command -v python3 || command -v python)
+          "$py" -I - ci/out "$NAME" <<'PY'
+          # the list ci/build.sh wrote from the modules linked into the program: [{module, version, license, source, files}]
+          import glob, json, os, sys
+          out, plugin = sys.argv[1:3]
+          rows = json.load(open(os.path.join(out, "THIRD-PARTY-LICENSES.json"), encoding="utf-8"))
+          if not isinstance(rows, list) or not rows: sys.exit("no modules listed")
+          ok = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0"}
+          # WhatsAppZ's engine is given out under GPL-3.0 as a whole, its complete source beside every package (张早, 2026-12-26, as connect.angai
+          # reports it): this plugin, this module, this licence, and only with that source package in the delivery
+          granted = {("whatsappz", "go.mau.fi/libsignal", "GPL-3.0")}
+          for r in rows:
+              module, lic = str(r.get("module") or ""), str(r.get("license") or "UNKNOWN")
+              if not module: sys.exit("a module without a name")
+              if lic in ok: continue
+              if (plugin, module, lic) not in granted: sys.exit(f"{module} ({lic})")
+              if len(glob.glob(os.path.join(out, "*-source.tar.gz"))) != 1 or not os.path.isfile(os.path.join(out, "LICENSE")): sys.exit("GPL without its source")
           PY
       - name: Check dependency licenses without publishing build diagnostics
         if: steps.v.outputs.kind == 'rust'
