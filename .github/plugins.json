@@ -58,6 +58,28 @@
    "kind": "rust",
    "name": "pcbz"
   },
+  "jianzhichun/redbookz-catbus": {
+   "members": {
+    "DOUYINZ_CATBUS": {
+     "deps": [],
+     "id": "DOUYINZ_CATBUS",
+     "kind": "node",
+     "name": "douyinz"
+    },
+    "REDBOOKZ_CATBUS": {
+     "deps": [],
+     "id": "REDBOOKZ_CATBUS",
+     "kind": "node",
+     "name": "redbookz"
+    },
+    "TIKTOKZ_CATBUS": {
+     "deps": [],
+     "id": "TIKTOKZ_CATBUS",
+     "kind": "node",
+     "name": "tiktokz"
+    }
+   }
+  },
   "jianzhichun/solidz-render-server": {
    "deps": [],
    "id": "SOLIDZ_RENDER_SERVER",

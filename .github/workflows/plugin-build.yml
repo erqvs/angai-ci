@@ -78,7 +78,7 @@ jobs:
       include: ${{ steps.m.outputs.include }}
       mode: ${{ steps.m.outputs.mode }}      # public (build) | sealed (sealed_native)
       name: ${{ steps.m.outputs.name }}      # sealed: the artifact's name
-      kind: ${{ steps.m.outputs.kind }}      # sealed: rust | python | go
+      kind: ${{ steps.m.outputs.kind }}      # sealed: rust | python | go | node
       cross: ${{ steps.m.outputs.cross }}    # 1 when an Intel Mac makes the Apple-silicon program
       cache: ${{ steps.m.outputs.cache }}    # public: 1 keeps the compiled public dependencies
     steps:
@@ -129,21 +129,26 @@ jobs:
               raise SystemExit("this repository is not built any more (the registry's `refused`)")
           if any(r in sealed for r in low[1:]):
               raise SystemExit("an encrypted-only repository cannot be the dependency of another build")
+          if how and "members" in how:
+              how = how["members"].get(ids[0])
+              if how is None:
+                  raise SystemExit("this repository is built encrypted, under its own key id only")
+          sealed_ids = {m["id"] for v in sealed.values() for m in (v["members"].values() if "members" in v else [v])}
           if how:
               if not set(zip(ids[1:], low[1:])) <= {(d["id"], d["repo"].lower()) for d in how.get("deps", [])}:
                   raise SystemExit("an encrypted build takes only the dependency repositories the registry names for it")
               if ids[0] != how["id"]:
                   raise SystemExit("this repository is built encrypted, under its own key id only")
               mode = "sealed"
-          elif ids[0].upper() in {e["id"] for e in sealed.values()}:
+          elif ids[0].upper() in sealed_ids:
               raise SystemExit("this key id belongs to an encrypted-only repository")
           else:
               mode = "public"
           mac = os.environ["IN_MAC"] or (how or {}).get("mac", "")
           if mac not in ("", "apple", "intel", "apple-first"):
               raise SystemExit("mac is apple, intel or apple-first")
-          if mac == "intel" and (os.environ["IN_PYAPP"] == "true" or how and how["kind"] == "python"):
-              raise SystemExit("a Python application is not cross-compiled: it needs an Apple-silicon machine")
+          if mac == "intel" and (os.environ["IN_PYAPP"] == "true" or how and how["kind"] in ("python", "node")):
+              raise SystemExit("a Python or Node application is not cross-compiled: it needs an Apple-silicon machine")
           cross = mac == "intel"
           if cross:      # its ci/build.sh names the Apple target; Apple-silicon machines are the scarce ones, Intel ones take twice as long
               runners["mac-arm64-native"] = runners["macos-arm64-native"] = "macos-15-intel"
@@ -424,6 +429,9 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         if: ${{ inputs.python != '' }}
         with: { python-version: "${{ inputs.python }}" }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: ${{ inputs.node != '' && needs.plan.outputs.kind == 'node' }}
+        with: { node-version: "${{ inputs.node }}" }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ inputs.repo }}
@@ -470,7 +478,7 @@ jobs:
         with: { go-version-file: src/src/go.mod, cache: false }
       - name: Build the selected target
         working-directory: src
-        env: { CI_PROFILE: "${{ inputs.ci_profile }}" }
+        env: { CI_PROFILE: "${{ inputs.ci_profile || (needs.plan.outputs.kind == 'node' && needs.plan.outputs.name) || '' }}" }
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REF"
@@ -527,6 +535,27 @@ jobs:
               name, lic = str(r.get("Name") or r.get("name") or ""), str(r.get("License") or r.get("license") or "UNKNOWN").strip()
               if not name: sys.exit("a package without a name")
               if bad.search(lic) and (name.lower(), lic) not in granted: sys.exit(f"{name} ({lic})")
+          PY
+      - name: Check a Node runtime's dependency licenses without publishing build diagnostics
+        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'node'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "License check failed" >&3' ERR
+          py=$(command -v python3 || command -v python)
+          "$py" -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          # the list ci/build.sh wrote from runtime modules: [{name, version, license}]
+          import json, re, sys
+          rows = json.load(open(sys.argv[1], encoding="utf-8"))
+          if not isinstance(rows, list) or not rows: sys.exit("no packages listed")
+          allowed = set("MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MPL-2.0 Zlib CC0-1.0 0BSD Unlicense BlueOak-1.0.0 MIT-0 Python-2.0".split())
+          for r in rows:
+              if not all(isinstance(r.get(k), str) and r[k].strip() for k in ("name", "version", "license")):
+                  sys.exit("missing dependency metadata")
+              lic = r["license"].strip()
+              if lic not in allowed and not (re.fullmatch(r"\([A-Za-z0-9.-]+(?: OR [A-Za-z0-9.-]+)+\)", lic) and allowed.intersection(lic[1:-1].split(" OR "))):
+                  sys.exit(f"{r['name']} ({lic})")
           PY
       - name: Check a Go engine's dependency licenses without publishing build diagnostics
         if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'go'
