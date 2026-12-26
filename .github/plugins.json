@@ -1,5 +1,7 @@
 {
- "cache": [],
+ "cache": [
+  "jianzhichun/pdfz-pdfcraft"
+ ],
  "sealed": {
   "jianzhichun/designz-render-server": {
    "id": "DESIGNZ_RENDER_SERVER",

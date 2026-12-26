@@ -77,6 +77,7 @@ jobs:
       name: ${{ steps.m.outputs.name }}      # sealed: the artifact's name
       kind: ${{ steps.m.outputs.kind }}      # sealed: rust | python | go
       cross: ${{ steps.m.outputs.cross }}    # sealed: 1 when an Intel Mac makes the Apple-silicon program
+      cache: ${{ steps.m.outputs.cache }}    # public: 1 keeps the compiled public dependencies
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: .github, persist-credentials: false }
@@ -134,7 +135,7 @@ jobs:
           if not ts or not set(ts) <= set(runners):
               raise SystemExit(f"bad targets {ts}")
           for k, v in {"mode": mode, "name": how["name"] if mode == "sealed" else "", "kind": how["kind"] if mode == "sealed" else "",
-                       "cross": "1" if cross else ""}.items():
+                       "cross": "1" if cross else "", "cache": "1" if mode == "public" and low[0] in known["cache"] else ""}.items():
               print(f"{k}={v}")
           print("include=" + json.dumps([{"target": t, "runner": runners[t]} for t in ts]))
           PY
@@ -180,6 +181,25 @@ jobs:
             fi
             n=$((n+1))
           done
+      # What is public of a build is kept for the next one (a registry entry's `cache`): the compiled crates of crates.io and of public
+      # repositories, chosen by name from cargo's own graph after the build (below). Anyone can read a public repository's cache, so nothing of the
+      # private sources goes in: not the workspace's crates, not a private dependency, not a public crate that depends on one.
+      - name: The compiler, for the cache's name
+        id: rustc
+        if: needs.plan.outputs.cache == '1'
+        working-directory: src
+        run: echo "v=$(rustc -V | tr -c 'A-Za-z0-9.\n' '-')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: deps
+        if: needs.plan.outputs.cache == '1'
+        with:
+          path: public-deps
+          key: deps1-${{ inputs.id }}-${{ matrix.target }}-${{ inputs.ci_profile }}-${{ steps.rustc.outputs.v }}-${{ hashFiles('src/Cargo.lock') }}
+          restore-keys: deps1-${{ inputs.id }}-${{ matrix.target }}-${{ inputs.ci_profile }}-${{ steps.rustc.outputs.v }}-
+      - name: The kept public dependencies in place
+        if: needs.plan.outputs.cache == '1'
+        run: |
+          if [ -d public-deps/target ] && [ ! -e src/target ]; then du -sh public-deps/target; mv public-deps/target src/target; else echo "nothing kept"; fi
       - name: The plugin's own build
         working-directory: src
         env:
@@ -196,6 +216,64 @@ jobs:
           mkdir -p ci/out
           bash ci/build.sh
           [ -n "$(ls -A ci/out)" ] || { echo "::error::ci/build.sh left nothing in ci/out"; exit 1; }
+      - name: The compiled public dependencies, picked by name for the next build
+        id: pick
+        if: ${{ !cancelled() && needs.plan.outputs.cache == '1' && steps.deps.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        working-directory: src
+        env: { PRIVATE: "${{ inputs.repo }} ${{ inputs.dep1_repo }} ${{ inputs.dep2_repo }}" }
+        run: |
+          set -euo pipefail
+          [ -d target ] || exit 0
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/graph.json"
+          python3 -I - "$RUNNER_TEMP/graph.json" target ../public-deps/target <<'PY'
+          import json, os, re, shutil, subprocess, sys
+          graph, src, dest = sys.argv[1:4]
+          meta = json.load(open(graph, encoding="utf-8"))
+          private = [r.lower() for r in os.environ["PRIVATE"].split()]
+          CRATES = ("registry+https://github.com/rust-lang/crates.io-index", "sparse+https://index.crates.io/")
+          asked = {}
+          def public(source):
+              """crates.io, or a git repository anyone can read: asked without this runner's git settings (they point private URLs at local folders) or any login"""
+              if source in CRATES: return True
+              m = re.match(r"git\+(https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?(?:[?#]|$)", source or "")
+              if not m or m[1].lower().removeprefix("https://github.com/") in private: return False
+              if m[1] not in asked:
+                  env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true"}
+                  asked[m[1]] = subprocess.run(["git", "-c", "credential.helper=", "ls-remote", "--exit-code", m[1], "HEAD"], cwd=os.path.expanduser("~"),
+                                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+              return asked[m[1]]
+          packages = {p["id"]: p for p in meta["packages"]}
+          bad = {i for i, p in packages.items() if not public(p["source"])}
+          needs = {n["id"]: n["dependencies"] for n in meta["resolve"]["nodes"]}
+          while True:                                     # and whatever depends on one of those: generic code of theirs may be compiled into it
+              more = {i for i, deps in needs.items() if i not in bad and any(d in bad for d in deps)}
+              if not more: break
+              bad |= more
+          def low(ids): return {packages[i]["name"].lower().replace("-", "_") for i in ids}
+          closed = low(bad)
+          keep = {packages[i]["name"] for i in packages if i not in bad and packages[i]["name"].lower().replace("-", "_") not in closed}
+          # cargo 1.100 on keeps all of a crate in <profile>/build/<package>/<hash>/ (an earlier one mixes the crates: nothing is taken from it)
+          taken, left = [], []
+          for root, dirs, _ in os.walk(src):
+              if os.path.basename(root) != "build": continue
+              for name in dirs:
+                  a = os.path.join(root, name)
+                  if name in keep and all(re.fullmatch(r"[0-9a-f]{16}", h) and os.path.isdir(os.path.join(a, h)) for h in os.listdir(a)):
+                      shutil.copytree(a, os.path.join(dest, os.path.relpath(a, src)), symlinks=True); taken.append(name)
+                  else: left.append(name)
+              dirs[:] = []
+          print(f"{len(packages) - len(bad)} public crates of {len(packages)}; {len(taken)} crate folders kept, {len(left)} left out")
+          if not taken: sys.exit("nothing to keep")
+          info = os.path.join(src, ".rustc_info.json")
+          if os.path.isfile(info): shutil.copy2(info, dest)
+          PY
+          du -sh ../public-deps/target
+          echo made=1 >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.pick.outputs.made == '1' }}
+        continue-on-error: true
+        with: { path: public-deps, key: "${{ steps.deps.outputs.cache-primary-key }}" }
       - name: "Dependency licenses (Python application): the list ci/build.sh wrote is checked; GPL/AGPL/PolyForm-Noncommercial stops the build"
         if: ${{ inputs.pyapp == 'true' }}
         working-directory: src
@@ -331,13 +409,24 @@ jobs:
         working-directory: src/ci/out
         env: { ART: "plugin-${{ inputs.id }}-${{ matrix.target }}", REF: "${{ inputs.ref }}" }
         run: |
-          {
-            echo "### ${ART} @ ${REF:0:12}"
-            echo "download: \`gh run download ${GITHUB_RUN_ID} -R ${GITHUB_REPOSITORY} -n ${ART}\` (kept one day)"
-            echo
-            echo "| file | bytes | sha256 |"; echo "|---|---|---|"
-            find . -type f ! -name SHA256SUMS | sort | while read -r f; do echo "| ${f#./} | $(stat -c %s "$f" 2>/dev/null || stat -f %z "$f") | $(sha256sum "$f" 2>/dev/null | cut -c1-64 || shasum -a 256 "$f" | cut -c1-64) |"; done
-          } >> "$GITHUB_STEP_SUMMARY" || true
+          # the sums are read from SHA256SUMS, not made again: a program started three times for each of a Python app's thousands of files
+          # was half the time of AstockZ's Windows build
+          python3 -I - >> "$GITHUB_STEP_SUMMARY" <<'PY' || true
+          import os
+          art, ref = os.environ["ART"], os.environ["REF"]
+          print(f"### {art} @ {ref[:12]}\ndownload: `gh run download {os.environ['GITHUB_RUN_ID']} -R {os.environ['GITHUB_REPOSITORY']} -n {art}` (kept one day)\n")
+          sums = {}
+          if os.path.isfile("SHA256SUMS"):
+              for line in open("SHA256SUMS", encoding="utf-8"):
+                  digest, name = line.rstrip("\r\n").lstrip("\\").split(None, 1)
+                  sums[name.lstrip("*").removeprefix("./")] = digest
+          files = {os.path.relpath(os.path.join(r, f), ".").replace(os.sep, "/"): os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(".") for f in fs}
+          files.pop("SHA256SUMS", None)
+          print(f"{len(files)} files, {sum(files.values())} bytes" + (" (the 200 largest are listed; all of them are in SHA256SUMS)" if len(files) > 200 else ""))
+          print("\n| file | bytes | sha256 |\n|---|---|---|")
+          for name in sorted(sorted(files, key=files.get, reverse=True)[:200]):
+              print(f"| {name} | {files[name]} | {sums.get(name, '')} |")
+          PY
       - uses: actions/upload-artifact@v4
         if: ${{ always() }}    # a failed build's ci/out too: its build.log and the Cargo.lock cargo resolved are what the owner fixes from
         with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: warn, include-hidden-files: true }
