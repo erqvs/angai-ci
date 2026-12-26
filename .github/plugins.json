@@ -1,59 +1,49 @@
 {
  "cache": [],
- "refused": [],
  "sealed": {
   "jianzhichun/designz-render-server": {
-   "deps": [],
    "id": "DESIGNZ_RENDER_SERVER",
    "kind": "rust",
    "mac": "intel",
    "name": "designz"
   },
   "jianzhichun/dingz-dingtalkagentx": {
-   "deps": [],
    "id": "DINGZ_DINGTALKX",
    "kind": "python",
    "name": "dingz"
   },
   "jianzhichun/earthz-rustgis": {
-   "deps": [],
    "id": "EARTHZ_RUSTGIS",
    "kind": "rust",
    "mac": "intel",
    "name": "earthz"
   },
   "jianzhichun/feishuz-larkagentx": {
-   "deps": [],
    "id": "FEISHUZ_LARKX",
    "kind": "python",
    "name": "feishuz"
   },
   "jianzhichun/fieldz-fieldcraft": {
-   "deps": [],
    "id": "FIELDZ_FIELDCRAFT",
    "kind": "rust",
    "name": "fieldz"
   },
   "jianzhichun/pcbz-engine": {
-   "deps": [],
    "id": "PCBZ_ENGINE",
    "kind": "rust",
    "name": "pcbz"
   },
   "jianzhichun/solidz-render-server": {
-   "deps": [],
    "id": "SOLIDZ_RENDER_SERVER",
    "kind": "rust",
    "name": "solidz"
   },
   "jianzhichun/wechatz-agent-wechat": {
-   "deps": [],
    "id": "WECHATZ_WX",
    "kind": "rust",
    "name": "wechatz"
   },
   "jianzhichun/whatsappz-gowa": {
-   "deps": [],
    "id": "WHATSAPPZ_GOWA",
    "kind": "go",
    "name": "whatsappz"

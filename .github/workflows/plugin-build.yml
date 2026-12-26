@@ -1,0 +1,1081 @@
+name: Plugin build
+# A plugin's own build (a render server, a web bundle) on GitHub, for private sources (张早 12-02 plan: public workflow repository,
+# private sources; core.shell 12-03). Runs in the PUBLIC repository erqvs/angai-ci, which holds workflows only: kit/ci/workflows of
+# product-shell, put there by kit/release/ci.sh before each dispatch. The plugin's source repository (any owner: a deploy key does not
+# care) is private and is checked out with SRC_KEY_<id>, a read-only deploy key of that one repository, set by kit/release/plugin-ci.sh;
+# nothing else uses it. The keys are in the checkout steps only: persist-credentials false drops them before the build runs, and the
+# build step has no secret in its environment. workflow_dispatch only (no pull-request trigger can reach a secret). Only GitHub-owned
+# actions. Up to two dependency repositories (private git dependencies, e.g. craft-render-host) are checked out beside it, and git is
+# told that their URLs are those folders (insteadOf), so cargo's git dependencies resolve to the pinned commits without any key.
+# The plugin's `ci/build.sh` (run with bash from its root) builds for $TARGET and leaves the result in `ci/out/`; the artifact
+# plugin-<id>-<target> is that folder with a SHA256SUMS, public and kept one day: build outputs only, signed and published on homevm.
+# Rust plugins: the third-party crates and their licenses are listed (ci/out/THIRD-PARTY-LICENSES.json); a GPL/AGPL one stops the build.
+# MaterialZ and ElecZ use the sealed, single-target job below and never enters the public ci/out path.
+# Which repositories are built encrypted is in .github/plugins.json, made from kit/release/plugin-ci.registry.json (`sealed`) at every dispatch: `plan`
+# sends those to `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the source repository only, delivered encrypted, its log
+# never shown (of a failed build it is kept encrypted too: ci.sh log <run>). Without that file, or with another key id for such a repository, nothing is built.
+# The run log is public too: keep the build quiet about source (compiler errors print source lines).
+run-name: Plugin ${{ inputs.id }} @ ${{ inputs.ref }} (${{ inputs.targets }})
+on:
+  workflow_dispatch:
+    inputs:
+      id: { description: "key id of the source repository (letters, digits, underscore): secret SRC_KEY_<id>", required: true }
+      repo: { description: "owner/name of the private source repository", required: true }
+      ref: { description: "full commit sha to build", required: true }
+      targets: { description: "targets, comma separated", default: "linux-x64", required: true }
+      linux_runner: { description: "runner of the linux-x64 target: ubuntu-24.04 (glibc 2.39, default) or ubuntu-22.04 (glibc 2.35: the build hosts on Debian 12, glibc 2.36, can run what it builds)", default: "ubuntu-24.04" }
+      win_runner: { description: "runner of the win-x64 target: windows-2022 (default) or windows-2025 (a build that needs the newer image)", default: "windows-2022" }
+      pyapp: { description: "true for a Python application packaged with PyInstaller: its ci/build.sh writes ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json); GPL/AGPL/PolyForm-Noncommercial stops the build; a fat (universal2) binary is allowed if it has the target CPU", default: "false" }
+      allow_license_pkgs: { description: "pyapp only: comma separated package names whose licence line is allowed to be exactly 'PolyForm-Noncommercial[-1.0.0] AND MIT' (a written or verified grant of the owner of the product; the list is given here, never read from the plugin's own repository). Any other package, or the same one with another licence, still stops the build", default: "" }
+      python: { description: "Python version for ci/build.sh (actions/setup-python), empty: the runner's own", default: "" }
+      node: { description: "Node version for ci/build.sh (actions/setup-node), empty: the runner's own", default: "" }
+      ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
+      ci_locked: { description: "1 to hand ci/build.sh $CI_LOCKED=1 (a committed lock is expected; a plugin opts in)", default: "" }
+      ci_profile: { description: "a build profile name (debug, release, web...) handed to ci/build.sh as $CI_PROFILE; the plugin decides what it means (empty: its own default). An encrypted-only repository takes only test-<name>: its tests run, nothing is delivered", default: "" }
+      dep1_id: { description: "key id of a first dependency repository (optional)", default: "" }
+      dep1_repo: { description: "owner/name of the first dependency repository", default: "" }
+      dep1_ref: { description: "full commit sha of the first dependency", default: "" }
+      dep2_id: { description: "key id of a second dependency repository (optional)", default: "" }
+      dep2_repo: { description: "owner/name of the second dependency repository", default: "" }
+      dep2_ref: { description: "full commit sha of the second dependency", default: "" }
+permissions: { contents: read }
+env:
+  # The delivery certificate every encrypted result is sealed to: public, here only. Its key is on homevm (kit/release/sealed-receive.sh, which
+  # opens what earlier certificates sealed too). To change it: make the pair there, put the new certificate here (kit/release/sealed-key.sh).
+  RECIPIENT: |
+    -----BEGIN CERTIFICATE-----
+    MIIEEzCCAnugAwIBAgIUJ3nM7Tudld4S48mpzZNLcqjqNlIwDQYJKoZIhvcNAQEL
+    BQAwGTEXMBUGA1UEAwwOQnVpbGQgRGVsaXZlcnkwHhcNMjYxMjI2MDUyNjI1WhcN
+    MjgxMjI1MDUyNjI1WjAZMRcwFQYDVQQDDA5CdWlsZCBEZWxpdmVyeTCCAaIwDQYJ
+    KoZIhvcNAQEBBQADggGPADCCAYoCggGBAMzK33+6uZK4/HAJg2bZlPNY3WWbyiFf
+    l3aVuxeAtS/+Ca97CFsa9crz3QaWXA2ulJeKXW8lMowutodT7MdrPqhT+bbAtSPW
+    pN3LU57wHywVJMhBw/Bhxry00UkfXgvtFJskotlgEsY1Uovqx7lkg/FPEhJr1xVP
+    Pq0tZw0vuUAqwk+6EPyHTU8Kdh2ytdOZwkO4CfC00RL0lzyL26ULRsZ//wPGhFqT
+    QKdAjXDRxWujro2oTCH2Fothyb7a0rlc0qKOvjSGOjqtc7btBWkOKjo6xV8jt5SV
+    3CQLCYY2Pmt11CvGWv/kPSrYuz292UDDN0mxilkfo5AxQgwwgh+4UzCUd1lDNeY6
+    UpgrYXTrFTb6GRlJniABbGTKGl/CNxueKHlpsCOqqWRS1A72Z1ZZbsrjNYuahBBQ
+    2ctmAQoh5ScPVjYrTLIFo3cKXROSgkh0RyPg4syx492JHBujx59eb4WIT4UKZ6dr
+    LcYPEje/s0OmwoOYPsPL+PjJB/oC966bQwIDAQABo1MwUTAdBgNVHQ4EFgQUuVNZ
+    PSewn1c71UI70TG17Xj6YKQwHwYDVR0jBBgwFoAUuVNZPSewn1c71UI70TG17Xj6
+    YKQwDwYDVR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEASem/Oxul4lo5
+    txtnehPR6vX/0z39L4kkAAd0gBFgSV7i5YmcXyufP77T2PKOaYrDZyXbO2xJ7pGa
+    6O+LcxftP3Q7i6gtV5dtAF0ziVfyFGI6o+FJOnSjMLBOYmHQ/qTLEcpb0TXUJvTv
+    cu/IcGhFA5AScUGjTPMe9oSCQ7bTcA/l9IlDFlBefXkE5zYtpFTH6Up3aF1JJ9Hv
+    sW1OkDLfkz8O/nox3HR0nrm565qCPVyfM3giJFPH92e2ASi+IWm+tU6GKsOsp/iz
+    /mbEC8ET5Zcepl8VbQElmPXo04/baxr54I2B79/jvGRETvu94LQRsRSs+0gzElYv
+    B7BiJ0GKTvHhL0qhmQVaTTJlzjEr2oHS1a35XM+1qOIgJLzhFHM6rb7k9FwKKA2f
+    OBIAvMWABujI4777awEYI9QJge0BxgLBB0H+Dkhb3jdPgxB4gkr5J/2/qV01NAAt
+    XSpRNUJaalYCGO2M3+nNT8Scv+XBO3DQwt3sVCvsj+x4rk8G1u4e
+    -----END CERTIFICATE-----
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      include: ${{ steps.m.outputs.include }}
+      mode: ${{ steps.m.outputs.mode }}      # public (build) | sealed (sealed_native) | macos (sealed_macos)
+      name: ${{ steps.m.outputs.name }}      # sealed: the artifact's name
+      kind: ${{ steps.m.outputs.kind }}      # sealed: rust | python | go
+      cross: ${{ steps.m.outputs.cross }}    # sealed: 1 when an Intel Mac makes the Apple-silicon program
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: .github, persist-credentials: false }
+      - id: m
+        env:
+          IN_ID: "${{ inputs.id }}"
+          IN_REPOS: "${{ inputs.repo }} ${{ inputs.dep1_repo }} ${{ inputs.dep2_repo }}"
+          IN_IDS: "${{ inputs.dep1_id }} ${{ inputs.dep2_id }}"
+          IN_REFS: "${{ inputs.ref }} ${{ inputs.dep1_ref }} ${{ inputs.dep2_ref }}"
+          IN_TARGETS: "${{ inputs.targets }}"
+          IN_LINUX: "${{ inputs.linux_runner }}"
+          IN_WIN: "${{ inputs.win_runner }}"
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re
+          ident = re.compile(r"^[A-Za-z0-9_]{1,40}$")
+          repo = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
+          sha = re.compile(r"^[0-9a-f]{40}$")
+          ids = [os.environ["IN_ID"]] + os.environ["IN_IDS"].split()
+          repos, refs = os.environ["IN_REPOS"].split(), os.environ["IN_REFS"].split()
+          if not (len(ids) == len(repos) == len(refs)):
+              raise SystemExit("every repository needs its id, its owner/name and its full commit sha (or none for an unused dependency)")
+          if not all(ident.match(i) for i in ids) or not all(repo.match(r) for r in repos) or not all(sha.match(r) for r in refs):
+              raise SystemExit("bad id, repository or commit sha")
+          # either spelling of a target is taken and handed to ci/build.sh as written ($TARGET): win-x64 / windows-x64, mac-arm64 / macos-arm64
+          if os.environ["IN_LINUX"] not in ("ubuntu-24.04", "ubuntu-22.04"):
+              raise SystemExit("linux_runner is ubuntu-24.04 or ubuntu-22.04")
+          if os.environ["IN_WIN"] not in ("windows-2022", "windows-2025"):
+              raise SystemExit("win_runner is windows-2022 or windows-2025")
+          runners = {"linux-x64": os.environ["IN_LINUX"], "win-x64": os.environ["IN_WIN"], "windows-x64": os.environ["IN_WIN"],
+                     "mac-x64": "macos-15-intel", "macos-x64": "macos-15-intel", "mac-arm64": "macos-15-intel", "macos-arm64": "macos-15-intel",
+                     "mac-arm64-native": "macos-15", "macos-arm64-native": "macos-15"}   # -native: an Apple-silicon runner, for what cannot be cross-compiled (PyInstaller)
+          known = json.load(open(".github/plugins.json", encoding="utf-8"))
+          # GitHub takes a repository's name in any case, so names are compared in lower case
+          low = [r.lower() for r in repos]
+          fixed = {"jianzhichun/materialz-render-server": "MATERIALZ_RENDER_SERVER", "jianzhichun/elecz-render-server": "ELECZ_RENDER_SERVER",
+                   "jianzhichun/fieldz-native-private": "FIELDZ_NATIVE", "jianzhichun/texturez-render-server": "TEXTUREZ_RENDER_SERVER"}
+          sealed, how = known["sealed"], known["sealed"].get(low[0])
+          if any(r in sealed or r in fixed for r in low[1:]):
+              raise SystemExit("an encrypted-only repository cannot be the dependency of another build")
+          if low[0] in fixed or ids[0].upper() in fixed.values():
+              mode = "macos"
+          elif how:
+              if ids[0] != how["id"]:
+                  raise SystemExit("this repository is built encrypted, under its own key id only")
+              mode = "sealed"
+          elif ids[0].upper() in {e["id"] for e in sealed.values()}:
+              raise SystemExit("this key id belongs to an encrypted-only repository")
+          else:
+              mode = "public"
+          cross = mode == "sealed" and how.get("mac") == "intel"
+          if cross:
+              runners["mac-arm64-native"] = "macos-15-intel"      # its ci/build.sh names the Apple target; Apple-silicon machines are the scarce ones
+          ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
+          if not ts or not set(ts) <= set(runners):
+              raise SystemExit(f"bad targets {ts}")
+          for k, v in {"mode": mode, "name": how["name"] if mode == "sealed" else "", "kind": how["kind"] if mode == "sealed" else "",
+                       "cross": "1" if cross else ""}.items():
+              print(f"{k}={v}")
+          print("include=" + json.dumps([{"target": t, "runner": runners[t]} for t in ts]))
+          PY
+
+  build:
+    if: needs.plan.outputs.mode == 'public'
+    needs: plan
+    strategy: { fail-fast: false, matrix: { include: "${{ fromJSON(needs.plan.outputs.include) }}" } }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180   # a cold wasm build is about 70 minutes on a free runner (vectorz)
+    defaults: { run: { shell: bash } }
+    steps:
+      - name: Sources are checked out byte for byte, no CRLF on Windows (a vendored tree is hashed over its bytes)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with: { repository: "${{ inputs.repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.id)] }}", persist-credentials: false, ref: "${{ inputs.ref }}", path: src, fetch-depth: 0 }
+      - uses: actions/checkout@v4
+        if: ${{ inputs.dep1_id != '' }}
+        with: { repository: "${{ inputs.dep1_repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.dep1_id)] }}", persist-credentials: false, ref: "${{ inputs.dep1_ref }}", path: dep1, fetch-depth: 0 }
+      - uses: actions/checkout@v4
+        if: ${{ inputs.dep2_id != '' }}
+        with: { repository: "${{ inputs.dep2_repo }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.dep2_id)] }}", persist-credentials: false, ref: "${{ inputs.dep2_ref }}", path: dep2, fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        if: ${{ inputs.python != '' }}
+        with: { python-version: "${{ inputs.python }}" }
+      - name: uv (the package manager a Python application's ci/build.sh uses; pinned, from PyPI)
+        if: ${{ inputs.pyapp == 'true' }}
+        run: python -m pip install --disable-pip-version-check "uv==0.5.31"
+      - uses: actions/setup-node@v4
+        if: ${{ inputs.node != '' }}
+        with: { node-version: "${{ inputs.node }}" }
+      - name: The dependency repositories answer to their own URLs
+        env: { DEP1: "${{ inputs.dep1_repo }}", DEP2: "${{ inputs.dep2_repo }}" }
+        run: |
+          set -euo pipefail
+          n=1
+          for r in "$DEP1" "$DEP2"; do
+            if [ -n "$r" ]; then
+              d="$PWD/dep$n"
+              for u in "https://github.com/$r" "https://github.com/$r.git" "ssh://git@github.com/$r.git" "git@github.com:$r.git"; do
+                git config --global --add "url.$d/.git.insteadOf" "$u"
+              done
+            fi
+            n=$((n+1))
+          done
+      - name: The plugin's own build
+        working-directory: src
+        env:
+          TARGET: "${{ matrix.target }}"
+          CI_RUN: "${{ inputs.ci_run }}"
+          CI_LOCKED: "${{ inputs.ci_locked }}"
+          CI_PROFILE: "${{ inputs.ci_profile }}"
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+          PYTHONUTF8: "1"                # a build script's Python prints non-ASCII text: the Windows runner's code page (cp1252) would stop it (gridz 12-03)
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          set -euo pipefail
+          [ -f ci/build.sh ] || { echo "::error::the repository has no ci/build.sh"; exit 1; }
+          mkdir -p ci/out
+          bash ci/build.sh
+          [ -n "$(ls -A ci/out)" ] || { echo "::error::ci/build.sh left nothing in ci/out"; exit 1; }
+      - name: "Dependency licenses (Python application): the list ci/build.sh wrote is checked; GPL/AGPL/PolyForm-Noncommercial stops the build"
+        if: ${{ inputs.pyapp == 'true' }}
+        working-directory: src
+        env: { ALLOW: "${{ inputs.allow_license_pkgs }}" }
+        run: |
+          set -euo pipefail
+          [ -f ci/out/THIRD-PARTY-LICENSES.json ] || { echo "::error::a pyapp build must leave ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json)"; exit 1; }
+          python3 -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, os, re, sys
+          rows = json.load(open(sys.argv[1], encoding="utf-8"))
+          norm = lambda n: re.sub(r"[-_.]+", "-", n.strip().lower())
+          allowed = {norm(x) for x in os.environ.get("ALLOW", "").split(",") if x.strip()}
+          granted = re.compile(r"^PolyForm-Noncommercial(-1\.0\.0)? AND MIT$")
+          bad = re.compile(r"(?i)(^|[^A-Za-z])A?GPL|PolyForm[- ]?Noncommercial|CC-BY-NC|Commons[- ]Clause")
+          weak = re.compile(r"(?i)LGPL|MPL|EPL|CDDL")
+          hit, notable = [], []
+          for r in rows:
+              name, lic = r.get("Name") or r.get("name"), str(r.get("License") or r.get("license") or "UNKNOWN")
+              if bad.search(lic) and norm(name) in allowed and granted.match(lic.strip()): notable.append(f"{name} ({lic}) -- allowed by the dispatch's grant list")
+              elif bad.search(lic): hit.append(f"{name} ({lic})")
+              elif weak.search(lic) or lic.upper().startswith("UNKNOWN"): notable.append(f"{name} ({lic})")
+          print(f"{len(rows)} Python packages; {len(notable)} weak-copyleft or unknown:")
+          for n in notable: print("  ", n)
+          if hit:
+              print("::error::GPL/AGPL/non-commercial dependencies: " + "; ".join(hit)); sys.exit(1)
+          PY
+      - name: "Dependency licenses (Rust) listed; a GPL/AGPL one stops the build"
+        if: ${{ inputs.pyapp != 'true' }}
+        working-directory: src
+        run: |
+          set -euo pipefail
+          [ -f Cargo.lock ] || { echo "no Cargo.lock: nothing to list"; exit 0; }
+          mkdir -p ci/out
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
+          python3 -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, re, sys
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
+          ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
+          weak = re.compile(r"^(MPL-2\.0|LGPL-.*|EPL-.*|CDDL-.*)$")
+          strong = re.compile(r"^(A?GPL-.*)$")
+          rows, bad, notable = [], [], []
+          for p in meta["packages"]:
+              if p.get("source") is None:      # the workspace's own crates
+                  continue
+              lic = (p.get("license") or "UNKNOWN").replace("/", " OR ")
+              # an OR expression is satisfied by its best alternative; an AND one needs every part
+              alts = [[t.strip("() ") for t in a.split(" AND ")] for a in re.split(r"\s+OR\s+", lic)]
+              def rank(t):
+                  return 0 if ok.match(t) else 1 if weak.match(t) else 3 if strong.match(t) else 2
+              best = min(max(rank(t) for t in a) for a in alts)
+              rows.append({"name": p["name"], "version": p["version"], "license": p.get("license") or "UNKNOWN", "rank": best})
+              if best == 3: bad.append(f'{p["name"]} {p["version"]} ({lic})')
+              elif best >= 1: notable.append(f'{p["name"]} {p["version"]} ({lic})')
+          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+          print(f"{len(rows)} third-party crates; {len(notable)} not plainly MIT/Apache-style:")
+          for n in notable: print("  ", n)
+          if bad:
+              print("::error::GPL/AGPL dependencies: " + "; ".join(bad)); sys.exit(1)
+          PY
+      - name: "The executables are for the target asked for: a wrong CPU fails the build (an Intel runner makes x86_64 whatever the name says)"
+        working-directory: src/ci/out
+        env: { TARGET: "${{ matrix.target }}", PYAPP: "${{ inputs.pyapp }}" }
+        run: |
+          set -euo pipefail
+          python3 -I - "$TARGET" <<'PY'
+          import io, os, struct, sys, tarfile
+          target = sys.argv[1]
+          want = {"linux-x64": ("elf", 62), "win-x64": ("pe", 0x8664), "windows-x64": ("pe", 0x8664),
+                  "mac-arm64": ("macho", 0x0100000c), "macos-arm64": ("macho", 0x0100000c),
+                  "mac-x64": ("macho", 0x01000007), "macos-x64": ("macho", 0x01000007),
+                  "mac-arm64-native": ("macho", 0x0100000c), "macos-arm64-native": ("macho", 0x0100000c)}[target]
+          names = {("elf", 62): "ELF x86_64", ("pe", 0x8664): "PE x86_64 (AMD64)", ("macho", 0x0100000c): "Mach-O arm64", ("macho", 0x01000007): "Mach-O x86_64"}
+          def kind(b):
+              """(format, [cpu...]) of an executable's first bytes, or None for anything else"""
+              if b[:4] == b"\x7fELF" and len(b) > 20:
+                  return "elf", [struct.unpack_from("<H", b, 18)[0]]
+              if b[:2] == b"MZ" and len(b) > 0x40:
+                  o = struct.unpack_from("<I", b, 0x3c)[0]
+                  if o + 6 <= len(b) and b[o:o+4] == b"PE\0\0":
+                      return "pe", [struct.unpack_from("<H", b, o + 4)[0]]
+                  return None
+              if b[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+                  return "macho", [struct.unpack_from("<I", b, 4)[0]]
+              if b[:4] == b"\xca\xfe\xba\xbe" and len(b) > 8:
+                  n = struct.unpack_from(">I", b, 4)[0]
+                  if 1 <= n <= 4 and len(b) >= 8 + 20 * n:
+                      cpus = [struct.unpack_from(">I", b, 8 + 20 * i)[0] for i in range(n)]
+                      if all(c in (0x01000007, 0x0100000c, 7, 12) for c in cpus):
+                          return "macho", cpus
+              return None
+          checked, bad = 0, []
+          def managed(b):
+              """a .NET assembly (CLR header present): its machine field says i386 for AnyCPU code, so it is not native code of that CPU"""
+              o = struct.unpack_from("<I", b, 0x3c)[0]
+              magic = struct.unpack_from("<H", b, o + 24)[0]
+              at = o + 24 + (96 if magic == 0x10b else 112) + 14 * 8
+              return at + 8 <= len(b) and struct.unpack_from("<II", b, at)[1] != 0
+          def look(label, head):
+              global checked
+              k = kind(head)
+              if k is None:
+                  return
+              checked += 1
+              fmt, cpus = k
+              if fmt == "pe" and os.environ.get("PYAPP") == "true" and cpus != [want[1]]:
+                  parts = label.replace("\\", "/").lower().split("/")
+                  # a Python app's packages carry .NET assemblies (pythonnet, pywebview) and a native helper per other CPU in an x86/ or arm64/
+                  # folder: neither runs as this target's code. The app's own executables and every other native file keep the rule.
+                  if managed(head) or ("site-packages" in parts and ("x86" in parts or "arm64" in parts)):
+                      return
+              if fmt != want[0] or want[1] not in cpus or (len(cpus) != 1 and os.environ.get("PYAPP") != "true"):
+                  bad.append(f"{label}: {fmt} cpu {[hex(c) for c in cpus]}, wanted {names[want]}")
+          for root, _, files in os.walk("."):
+              for f in files:
+                  path = os.path.join(root, f)
+                  if f.endswith((".tar.gz", ".tgz")):
+                      with tarfile.open(path) as t:
+                          for m in t:
+                              if m.isfile() and m.size > 64:
+                                  look(f"{path}:{m.name}", t.extractfile(m).read(4096))
+                  elif not f.endswith((".zip", ".json", ".md", ".txt", ".sha256", ".lock")) and f not in ("SHA256SUMS", "NOTICE", "SOURCE_COMMIT", "BUILD_COMMIT", "UPSTREAM_COMMIT"):
+                      with open(path, "rb") as fh:
+                          look(path, fh.read(4096))
+          print(f"{checked} executable(s) checked for {target} ({names[want]})")
+          if bad:
+              print("::error::wrong CPU for " + target + ": " + "; ".join(bad)); sys.exit(1)
+          PY
+      - name: The checksums of what is uploaded
+        working-directory: src/ci/out
+        run: find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+      - name: "The run summary names what was built (artifact, files, sizes, sha256) so an owner can fetch it without anyone relaying it (kept one day)"
+        if: ${{ always() }}
+        working-directory: src/ci/out
+        env: { ART: "plugin-${{ inputs.id }}-${{ matrix.target }}", REF: "${{ inputs.ref }}" }
+        run: |
+          {
+            echo "### ${ART} @ ${REF:0:12}"
+            echo "download: \`gh run download ${GITHUB_RUN_ID} -R ${GITHUB_REPOSITORY} -n ${ART}\` (kept one day)"
+            echo
+            echo "| file | bytes | sha256 |"; echo "|---|---|---|"
+            find . -type f ! -name SHA256SUMS | sort | while read -r f; do echo "| ${f#./} | $(stat -c %s "$f" 2>/dev/null || stat -f %z "$f") | $(sha256sum "$f" 2>/dev/null | cut -c1-64 || shasum -a 256 "$f" | cut -c1-64) |"; done
+          } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}    # a failed build's ci/out too: its build.log and the Cargo.lock cargo resolved are what the owner fixes from
+        with: { name: "plugin-${{ inputs.id }}-${{ matrix.target }}", path: src/ci/out, retention-days: 1, if-no-files-found: warn, include-hidden-files: true }
+
+  sealed_macos:
+    needs: plan
+    if: needs.plan.outputs.mode == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 180
+    defaults: {run: {shell: bash}}
+    env:
+      REF: ${{ inputs.ref }}
+      SOURCE_ID: ${{ inputs.id }}
+      SOURCE_REPO: ${{ inputs.repo }}
+    steps:
+      - name: Verify private delivery constraints
+        env:
+          TARGET: ${{ inputs.targets }}
+          EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
+          DEP1: ${{ inputs.dep1_id }}/${{ inputs.dep1_repo }}/${{ inputs.dep1_ref }}
+          DEP2: ${{ inputs.dep2_id }}/${{ inputs.dep2_repo }}/${{ inputs.dep2_ref }}
+        run: |
+          set -euo pipefail
+          case "$SOURCE_ID/$SOURCE_REPO/$REF" in
+            MATERIALZ_RENDER_SERVER/jianzhichun/materialz-render-server/f1c186691b1fb5089c855aac0fa9fe016798965f) ;;
+            # ElecZ: one line per allowed commit, with the upstream it must carry and the archive ci/build.sh names
+            ELECZ_RENDER_SERVER/jianzhichun/elecz-render-server/a609e92b590528b79529d8c528f9604651acf7c9)
+              upstream=606abbce58cffa2cbd1d3d02db701a2f5ef49f97; archive=elecz-render-server-606abbce5-ga609e92-macos-arm64 ;;
+            ELECZ_RENDER_SERVER/jianzhichun/elecz-render-server/33332528cd10c3c02f653c8b13a3f33be68bfa04)
+              upstream=1534b6119ed3fc464086ffbf999977f2e9b9a760; archive=elecz-render-server-1534b6119-g3333252-macos-arm64 ;;
+            # FieldZ: one build makes fieldcraft-cli and fieldz-render-server
+            FIELDZ_NATIVE/jianzhichun/fieldz-native-private/2f68f33f9089ef74da48535cdb59b003ae225f6d)
+              upstream=40189b920eb77d274d3266567b6ee34d5688bbdd ;;
+            # TextureZ: TextureCraft v0.7.4 rebased on jianzhichun/craft-render-host 92a13622; archive named by ci/build.sh
+            TEXTUREZ_RENDER_SERVER/jianzhichun/texturez-render-server/8a14a31a23e7a094219db84ce848dba530acb1a9)
+              archive=texturecraft-render-server-0.7.4-macos-arm64 ;;
+            *) exit 1 ;;
+          esac
+          if [ "$SOURCE_ID" = FIELDZ_NATIVE ]; then
+            printf 'FIELDZ_UPSTREAM=%s\n' "$upstream" >> "$GITHUB_ENV"
+          fi
+          if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then
+            printf 'ELECZ_UPSTREAM=%s\nELECZ_ARCHIVE=%s\n' "$upstream" "$archive" >> "$GITHUB_ENV"
+          fi
+          if [ "$SOURCE_ID" = TEXTUREZ_RENDER_SERVER ]; then
+            printf 'TEXTUREZ_ARCHIVE=%s\n' "$archive" >> "$GITHUB_ENV"
+          fi
+          if [ "$SOURCE_ID" = TEXTUREZ_RENDER_SERVER ]; then
+            # the one private dependency (craft-render-host) is checked out read-only beside the source; nothing else may ride along
+            test "$TARGET" = macos-arm64-native
+            test "$DEP1" = "CRAFT_RENDER_HOST/jianzhichun/craft-render-host/92a136227a65294dfb78b14d51c979ff0fa51929"
+            test "$DEP2" = "//"
+          else
+            test "$TARGET" = macos-arm64-native && test -z "$EXTRA"
+          fi
+          test "$(uname -m)" = arm64 && test "$(uname -s)" = Darwin
+          test "${RUNNER_DEBUG:-0}" != 1
+          test -x /opt/homebrew/opt/openssl@3/bin/openssl
+          git config --global core.autocrlf false
+      - name: The Rust toolchain in use (a version, never source)
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        run: rustc --version
+      - name: Select a Bash version with nounset support for empty argument arrays
+        if: inputs.id == 'ELECZ_RENDER_SERVER' || inputs.id == 'FIELDZ_NATIVE' || inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        run: |
+          set -euo pipefail
+          if ! test -x /opt/homebrew/bin/bash; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash >/dev/null 2>&1
+          fi
+          /opt/homebrew/bin/bash -uc 'a=(); : "${a[@]}"'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'MATERIALZ_RENDER_SERVER'
+        with:
+          repository: jianzhichun/materialz-render-server
+          ref: f1c186691b1fb5089c855aac0fa9fe016798965f
+          ssh-key: ${{ secrets.SRC_KEY_MATERIALZ_RENDER_SERVER }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'ELECZ_RENDER_SERVER'
+        with:
+          repository: jianzhichun/elecz-render-server
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SRC_KEY_ELECZ_RENDER_SERVER }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'FIELDZ_NATIVE'
+        with:
+          repository: jianzhichun/fieldz-native-private
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SRC_KEY_FIELDZ_NATIVE }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        with:
+          repository: jianzhichun/texturez-render-server
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SRC_KEY_TEXTUREZ_RENDER_SERVER }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        with:
+          repository: jianzhichun/craft-render-host
+          ref: 92a136227a65294dfb78b14d51c979ff0fa51929
+          ssh-key: ${{ secrets.SRC_KEY_CRAFT_RENDER_HOST }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: dep1
+          show-progress: false
+      - name: The dependency repository answers to its own URL
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
+          r=jianzhichun/craft-render-host
+          d="$(dirname "$PWD")/dep1"
+          for u in "https://github.com/$r" "https://github.com/$r.git" "ssh://git@github.com/$r.git" "git@github.com:$r.git"; do
+            git config --global --add "url.$d/.git.insteadOf" "$u"
+          done
+      - name: Build only the selected native target
+        working-directory: src
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          target=macos-arm64-native
+          shell=bash
+          if [ "$SOURCE_ID" = ELECZ_RENDER_SERVER ]; then
+            target=mac-arm64
+            shell=/opt/homebrew/bin/bash
+          fi
+          if [ "$SOURCE_ID" = FIELDZ_NATIVE ]; then
+            target=mac-arm64
+            shell=/opt/homebrew/bin/bash
+          fi
+          if [ "$SOURCE_ID" = TEXTUREZ_RENDER_SERVER ]; then
+            target=mac-arm64
+            shell=/opt/homebrew/bin/bash
+          fi
+          umask 077
+          log=$RUNNER_TEMP/private.log; : > "$log"          # kept on the runner: sealed below when something fails
+          if ! env -i PATH="$PATH" HOME="$HOME" TMPDIR="$RUNNER_TEMP" TARGET="$target" \
+            CARGO_NET_GIT_FETCH_WITH_CLI=true "$shell" ci/build.sh </dev/null >>"$log" 2>&1; then
+            # Emit only a fixed classification, never lines from a private build.
+            if grep -qi 'unbound variable\|bad substitution' "$log"; then echo "Shell compatibility"
+            elif grep -qi 'Traceback' "$log"; then echo "Python preparation"
+            elif grep -qi 'failed to download\|failed to fetch' "$log"; then echo "Dependency fetch"
+            elif grep -qi 'lock file\|lockfile' "$log"; then echo "Dependency lock"
+            elif grep -qi 'error\[E\|could not compile' "$log"; then
+              # only a fixed token and a crate name: never a source line
+              crate=$(grep -oE 'could not compile `[A-Za-z0-9_-]{1,60}`' "$log" | tail -1 | grep -oE '[A-Za-z0-9_-]{1,60}`' | tr -d '`' || true)
+              code=$(grep -oE 'error\[E[0-9]{4}\]' "$log" | sort -u | head -3 | tr '\n' ',' || true)
+              echo "Compiler ${code:-none} crate=${crate:-unknown}"
+            elif grep -qi 'not found\|No such file' "$log"; then echo "Missing input"
+            else echo "Build failed"
+            fi
+            exit 1
+          fi
+      - name: Check dependency licenses without publishing build diagnostics
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
+          test -f Cargo.lock
+          cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
+          python3 -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, re, sys
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
+          ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
+          weak = re.compile(r"^(MPL-2\.0|LGPL-.*|EPL-.*|CDDL-.*)$")
+          strong = re.compile(r"^(A?GPL-.*)$")
+          rows, bad, notable = [], [], []
+          for p in meta["packages"]:
+              if p.get("source") is None:      # the workspace's own crates
+                  continue
+              lic = (p.get("license") or "UNKNOWN").replace("/", " OR ")
+              # an OR expression is satisfied by its best alternative; an AND one needs every part
+              alts = [[t.strip("() ") for t in a.split(" AND ")] for a in re.split(r"\s+OR\s+", lic)]
+              def rank(t):
+                  return 0 if ok.match(t) else 1 if weak.match(t) else 3 if strong.match(t) else 2
+              best = min(max(rank(t) for t in a) for a in alts)
+              rows.append({"name": p["name"], "version": p["version"], "license": p.get("license") or "UNKNOWN", "rank": best})
+              if best == 3: bad.append(f'{p["name"]} {p["version"]} ({lic})')
+              elif best >= 1: notable.append(f'{p["name"]} {p["version"]} ({lic})')
+          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+          print(f"{len(rows)} third-party crates; {len(notable)} not plainly MIT/Apache-style:")
+          for n in notable: print("  ", n)
+          if bad:
+              print("::error::GPL/AGPL dependencies: " + "; ".join(bad)); sys.exit(1)
+          PY
+      - name: Verify the MaterialZ native executable
+        if: inputs.id == 'MATERIALZ_RENDER_SERVER'
+        working-directory: src/ci/out
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
+          bin=materialz-render-server
+          test "$(cat BUILD_COMMIT)" = f1c186691b1fb5089c855aac0fa9fe016798965f
+          test "$(cat UPSTREAM_COMMIT)" = c913d46dd0d04061be13b885212dc366e6a89123
+          test -x "$bin" && test "$(lipo -archs "$bin")" = arm64
+          for item in "$bin" BUILD_COMMIT UPSTREAM_COMMIT SHA256SUMS; do
+            test -f "$item" && test ! -L "$item"
+          done
+          shasum -a 256 -c SHA256SUMS
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$bin" BUILD_COMMIT UPSTREAM_COMMIT SHA256SUMS
+      - name: Verify the ElecZ native archive and preserve its license files
+        if: inputs.id == 'ELECZ_RENDER_SERVER'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
+          umask 077
+          test "$(git rev-parse HEAD)" = "$REF"
+          test -n "${ELECZ_UPSTREAM:-}" && test -n "${ELECZ_ARCHIVE:-}"
+          test "$(cat UPSTREAM_COMMIT)" = "$ELECZ_UPSTREAM"
+          name=$ELECZ_ARCHIVE
+          cd ci/out
+          test -f "$name.tar.gz" && test ! -L "$name.tar.gz"
+          shasum -a 256 -c SHA256SUMS.txt
+          python3 -I - "$name" "$ELECZ_UPSTREAM" <<'PY'
+          import hashlib, struct, sys, tarfile
+          name, upstream = sys.argv[1], sys.argv[2].encode()
+          binary = 'elecz-render-server'
+          expected = {binary, binary+'.sha256', 'UPSTREAM_COMMIT', 'LICENSE-MIT', 'LICENSE-APACHE',
+                      'NOTICE-modifications', 'OFL-NotoSans.txt', 'THIRD-PARTY-LICENSES.txt'}
+          with tarfile.open(name+'.tar.gz') as f:
+              remaining = {name+'/'+s for s in expected}
+              for entry in f:
+                  if entry.isdir() and entry.name == name:
+                      continue
+                  if not entry.isfile() or entry.name not in remaining:
+                      sys.exit(1)
+                  remaining.remove(entry.name)
+              if remaining:
+                  sys.exit(1)
+              def read(p):
+                  return f.extractfile(name+'/'+p).read()
+              data = read(binary)
+              if struct.unpack_from('<II', data) != (0xfeedfacf,0x0100000c) or struct.unpack_from('<I',data,12)[0] != 2:
+                  sys.exit(1)
+              if read(binary+'.sha256').decode().split() != [hashlib.sha256(data).hexdigest(),binary]:
+                  sys.exit(1)
+              if read('UPSTREAM_COMMIT').strip() != upstream:
+                  sys.exit(1)
+          PY
+          printf '%s\n' "$REF" > BUILD_COMMIT
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$name.tar.gz" BUILD_COMMIT SHA256SUMS.txt
+      - name: Verify the FieldZ native archives and preserve their license files
+        if: inputs.id == 'FIELDZ_NATIVE'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
+          umask 077
+          test "$(git rev-parse HEAD)" = "$REF"
+          test -n "${FIELDZ_UPSTREAM:-}"
+          cd ci/out
+          test "$(cat UPSTREAM_COMMIT)" = "$FIELDZ_UPSTREAM"
+          cli=fieldcraft-cli-0.10.1-sc0.64.0-macos-arm64
+          srv=fieldz-render-server-0.10.1-sc0.64.0-macos-arm64
+          for a in "$cli" "$srv"; do test -f "$a.tar.gz" && test ! -L "$a.tar.gz"; done
+          listed=$(awk '{ sub(/^\*/, "", $2); print $2 }' SHA256SUMS.txt)
+          for a in "$cli" "$srv"; do printf '%s\n' "$listed" | grep -qxF "$a.tar.gz"; done
+          shasum -a 256 -c SHA256SUMS.txt
+          for pair in "$cli:fieldcraft-cli" "$srv:fieldz-render-server"; do
+            python3 -I - "${pair%%:*}" "${pair#*:}" "$FIELDZ_UPSTREAM" <<'PY'
+          import hashlib, struct, sys, tarfile
+          name, binary, upstream = sys.argv[1], sys.argv[2], sys.argv[3].encode()
+          expected = {binary, binary+'.sha256', 'UPSTREAM_COMMIT', 'LICENSE-MIT', 'LICENSE-APACHE',
+                      'NOTICE', 'THIRD-PARTY-LICENSES.txt'}
+          with tarfile.open(name+'.tar.gz') as f:
+              remaining = {name+'/'+s for s in expected}
+              for entry in f:
+                  if entry.isdir() and entry.name == name:
+                      continue
+                  if not entry.isfile() or entry.name not in remaining:
+                      sys.exit(1)
+                  remaining.remove(entry.name)
+              if remaining:
+                  sys.exit(1)
+              def read(p):
+                  return f.extractfile(name+'/'+p).read()
+              data = read(binary)
+              if struct.unpack_from('<II', data) != (0xfeedfacf,0x0100000c) or struct.unpack_from('<I',data,12)[0] != 2:
+                  sys.exit(1)
+              if read(binary+'.sha256').decode().split() != [hashlib.sha256(data).hexdigest(),binary]:
+                  sys.exit(1)
+              if read('UPSTREAM_COMMIT').strip() != upstream:
+                  sys.exit(1)
+          PY
+          done
+          printf '%s\n' "$REF" > BUILD_COMMIT
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$cli.tar.gz" "$srv.tar.gz" BUILD_COMMIT SHA256SUMS.txt
+      - name: Verify the TextureZ native archive and preserve its license files
+        if: inputs.id == 'TEXTUREZ_RENDER_SERVER'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
+          umask 077
+          test "$(git rev-parse HEAD)" = "$REF"
+          test "$(tr -d '[:space:]' < craft-i18n.rev)" = 3cb11a36a58c5eabfd3a768448b55fdf086885bf
+          grep -qF 'rev = "92a136227a65294dfb78b14d51c979ff0fa51929"' apps/texturecraft-render-host/Cargo.toml
+          name=${TEXTUREZ_ARCHIVE:?}
+          cd ci/out
+          test -f "$name.tar.gz" && test ! -L "$name.tar.gz"
+          python3 -I - "$name" <<'PY'
+          import hashlib, struct, sys, tarfile
+          name = sys.argv[1]
+          binary = 'texturecraft-render-server'
+          expected = {binary, binary+'.sha256', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE', 'ATTRIBUTION.md',
+                      'THIRD-PARTY-LICENSES.txt', 'NOTICE-render-server', 'OFL-inter.txt', 'OFL-biz-ud-pgothic.txt',
+                      'OFL-noto-sans-cjk-sc.txt', 'OFL-noto-sans-arabic.txt', 'ATTRIBUTION-craft-fonts.md', 'PROTOCOL.md'}
+          with tarfile.open(name+'.tar.gz') as f:
+              remaining = {name+'/'+s for s in expected}
+              for entry in f:
+                  if entry.isdir() and entry.name == name:
+                      continue
+                  if not entry.isfile() or entry.name not in remaining:
+                      sys.exit(1)
+                  remaining.remove(entry.name)
+              if remaining:
+                  sys.exit(1)
+              def read(p):
+                  return f.extractfile(name+'/'+p).read()
+              data = read(binary)
+              if struct.unpack_from('<II', data) != (0xfeedfacf,0x0100000c) or struct.unpack_from('<I', data, 12)[0] != 2:
+                  sys.exit(1)
+              if read(binary+'.sha256').decode().split() != [hashlib.sha256(data).hexdigest(), binary]:
+                  sys.exit(1)
+              for lic in ['OFL-inter.txt', 'OFL-biz-ud-pgothic.txt', 'OFL-noto-sans-cjk-sc.txt', 'OFL-noto-sans-arabic.txt']:
+                  if not read(lic).strip():
+                      sys.exit(1)
+          PY
+          printf '%s\n' "$REF" > BUILD_COMMIT
+          shasum -a 256 "$name.tar.gz" > SHA256SUMS.txt
+          COPYFILE_DISABLE=1 tar -czf "$RUNNER_TEMP/arm64.tar.gz" "$name.tar.gz" BUILD_COMMIT SHA256SUMS.txt
+      - name: Encrypt only the verified deliverables
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >>"$RUNNER_TEMP/private.log" 2>&1
+          dest="$RUNNER_TEMP/sealed"
+          mkdir "$dest"
+          openssl=/opt/homebrew/opt/openssl@3/bin/openssl
+          printf '%s' "$RECIPIENT" > "$RUNNER_TEMP/recipient.pem"
+          archive="$RUNNER_TEMP/arm64.tar.gz"
+          "$openssl" cms -encrypt -aes-256-gcm -binary -in "$archive" -outform DER \
+            -out "$dest/arm64.cms" -recip "$RUNNER_TEMP/recipient.pem" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$dest/arm64.cms"
+          rm -f "$archive"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ inputs.id == 'ELECZ_RENDER_SERVER' && 'elecz-arm64-sealed' || inputs.id == 'FIELDZ_NATIVE' && 'fieldz-arm64-sealed' || inputs.id == 'TEXTUREZ_RENDER_SERVER' && 'texturez-arm64-sealed' || 'material-arm64-sealed' }}
+          path: ${{ runner.temp }}/sealed/arm64.cms
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Seal the full log of a failed build (private; only the delivery key opens it)
+        id: log
+        if: ${{ failure() || cancelled() }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          tmp=$RUNNER_TEMP
+          test -s "$tmp/private.log" || exit 0
+          mkdir "$tmp/sealed-log"
+          tail -c 50000000 "$tmp/private.log" | gzip -c > "$tmp/private.log.gz"
+          printf '%s' "$RECIPIENT" > "$tmp/recipient.pem"
+          /opt/homebrew/opt/openssl@3/bin/openssl cms -encrypt -aes-256-gcm -binary -in "$tmp/private.log.gz" -outform DER \
+            -out "$tmp/sealed-log/arm64.log.cms" -recip "$tmp/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          rm -f "$tmp/private.log" "$tmp/private.log.gz"
+          echo made=1 >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ (failure() || cancelled()) && steps.log.outputs.made == '1' }}
+        with:
+          name: sealed-arm64-log
+          path: ${{ runner.temp }}/sealed-log/arm64.log.cms
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
+
+  sealed_native:
+    # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
+    # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option). PCBZ's engine joined 12-25.
+    needs: plan
+    if: needs.plan.outputs.mode == 'sealed'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
+    defaults: {run: {shell: bash}}
+    env:
+      REF: ${{ inputs.ref }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Verify private delivery constraints
+        id: v
+        env:
+          NAME: ${{ needs.plan.outputs.name }}
+          KIND: ${{ needs.plan.outputs.kind }}
+          CROSS: ${{ needs.plan.outputs.cross }}
+          PROFILE: ${{ inputs.ci_profile }}
+          EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
+        run: |
+          set -euo pipefail
+          test -z "$EXTRA"                              # no dependency repository rides along: the source repository holds everything it needs
+          # a test run (ci_profile test-...): ci/build.sh passes or fails, nothing is delivered. No other profile here: a delivery is always the plain build
+          test=; if [ -n "$PROFILE" ]; then printf '%s' "$PROFILE" | grep -Eqx 'test-[a-z0-9-]{1,35}' && [ "$(printf '%s' "$PROFILE" | wc -l)" = 0 ] || { echo "ci_profile here is empty or test-<name>"; exit 1; }; test=1; fi
+          test -n "$NAME" && test -n "$KIND"            # both from the registry, by way of `plan`
+          printf 'name=%s\nkind=%s\ntest=%s\n' "$NAME" "$KIND" "$test" >> "$GITHUB_OUTPUT"
+          printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'
+          case "$TARGET/$RUNNER_OS/$RUNNER_ARCH/$CROSS" in
+            linux-x64/Linux/X64/*|win-x64/Windows/X64/*|mac-arm64-native/macOS/ARM64/) ;;
+            mac-arm64-native/macOS/X64/1) ;;            # cross-compiled by its own ci/build.sh; every Mac program is checked for arm64 below
+            *) exit 1 ;;                                # else what is delivered runs on the host it was built on
+          esac
+          test "${RUNNER_DEBUG:-0}" != 1
+          git config --global core.autocrlf false
+      - name: Check that this runner can seal a delivery, before anything private is here
+        run: |
+          # The same script seals the real delivery at the end. It is tried on a dummy file first: a Windows build of 98 minutes was
+          # lost to its last step (12-25). Nothing private is on the runner yet, so its errors may be shown.
+          set -euo pipefail
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -m "$RUNNER_TEMP"); fi
+          printf '%s' "$RECIPIENT" > "$tmp/recipient.pem"
+          cat >"$tmp/seal.sh" <<'SEAL'
+          # seal.sh <openssl> <recipient.pem> <in> <out>
+          set -euo pipefail
+          "$1" cms -encrypt -aes-256-gcm -binary -in "$3" -outform DER -out "$4" -recip "$2" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s "$4"
+          SEAL
+          head -c 3000000 /dev/zero > "$tmp/probe.bin"
+          case "$RUNNER_OS" in
+            macOS) tries=(/opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl openssl) ;;
+            Windows) tries=(openssl /mingw64/bin/openssl.exe /usr/bin/openssl.exe "/c/Program Files/OpenSSL/bin/openssl.exe" "/c/Program Files/Git/mingw64/bin/openssl.exe") ;;
+            *) tries=(openssl) ;;
+          esac
+          for o in "${tries[@]}"; do
+            o=$(command -v "$o" || true); [ -n "$o" ] || continue
+            echo "$o: $("$o" version 2>&1 | head -1)"
+            if bash "$tmp/seal.sh" "$o" "$tmp/recipient.pem" "$tmp/probe.bin" "$tmp/probe.cms"; then
+              echo "seals with $o"; printf 'SEAL_OPENSSL=%s\n' "$o" >> "$GITHUB_ENV"; rm -f "$tmp/probe.bin" "$tmp/probe.cms"; exit 0
+            fi
+          done
+          echo "::error::no openssl on this runner can seal the delivery"; exit 1
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: ${{ inputs.python != '' }}
+        with: { python-version: "${{ inputs.python }}" }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ inputs.repo }}
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets[format('SRC_KEY_{0}', inputs.id)] }}
+          persist-credentials: false
+          fetch-depth: 1
+          path: src
+          show-progress: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        # the Go that src/go.mod names, on every runner: the Mac one failed at `go env` without this (12-26). No cache: it would outlive the run in a public repository
+        if: steps.v.outputs.kind == 'go'
+        with: { go-version-file: src/src/go.mod, cache: false }
+      - name: Build the selected target
+        working-directory: src
+        env: { CI_PROFILE: "${{ inputs.ci_profile }}" }
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REF"
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
+          # ci/build.sh takes the target as the product names it: mac-arm64 for the Apple-silicon runner
+          target=$TARGET; shell=bash
+          if [ "$TARGET" = mac-arm64-native ]; then
+            target=mac-arm64
+            brew=$(brew --prefix)                       # /opt/homebrew on Apple silicon, /usr/local on Intel
+            if ! test -x "$brew/bin/bash"; then HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install bash >/dev/null 2>&1; fi
+            shell=$brew/bin/bash
+          fi
+          umask 077
+          log=$tmp/private.log; : > "$log"          # kept on the runner: sealed below when something fails
+          # no secret is in this step's environment (the deploy key lived in the checkout step only); Windows keeps its system variables
+          if [ "$RUNNER_OS" = Windows ]; then run=(env TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true)
+          else run=(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true); fi
+          if ! "${run[@]}" "$shell" ci/build.sh </dev/null >>"$log" 2>&1; then
+            # Emit only a fixed classification, never lines from a private build.
+            # ci/build.sh may name the stage it failed in: a line `ci-fail: <word>` (lowercase letters, digits, dashes; at most 40), nothing else of it is shown
+            stage=$(grep -aoE '^ci-fail: [a-z][a-z0-9-]{0,39}$' "$log" | tail -1 || true)
+            if [ -n "$stage" ]; then echo "$stage"
+            elif grep -qi 'unbound variable\|bad substitution' "$log"; then echo "Shell compatibility"
+            elif grep -qi 'Traceback' "$log"; then echo "Python preparation"
+            elif grep -qi 'failed to download\|failed to fetch\|failed to get' "$log"; then echo "Dependency fetch"
+            elif grep -qi 'lock file\|lockfile' "$log"; then echo "Dependency lock"
+            elif grep -qi 'error\[E\|could not compile' "$log"; then
+              crate=$(grep -oE 'could not compile `[A-Za-z0-9_-]{1,60}`' "$log" | tail -1 | grep -oE '[A-Za-z0-9_-]{1,60}`' | tr -d '`' || true)
+              code=$(grep -oE 'error\[E[0-9]{4}\]' "$log" | sort -u | head -3 | tr '\n' ',' || true)
+              echo "Compiler ${code:-none} crate=${crate:-unknown}"
+            elif grep -qi 'not found\|No such file' "$log"; then echo "Missing input"
+            else echo "Build failed"
+            fi
+            exit 1
+          fi
+      - name: Check a Python runtime's dependency licenses without publishing build diagnostics
+        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'python'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "License check failed" >&3' ERR
+          py=$(command -v python3 || command -v python)
+          "$py" -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          # the list ci/build.sh wrote (pip-licenses --format=json): a GPL, AGPL or non-commercial package stops the build
+          import json, re, sys
+          rows = json.load(open(sys.argv[1], encoding="utf-8"))
+          if not isinstance(rows, list) or not rows: sys.exit("no packages listed")
+          bad = re.compile(r"(?i)(^|[^A-Za-z])A?GPL|GNU (Affero )?General Public License|PolyForm[- ]?Noncommercial|CC-BY-NC|Commons[- ]Clause")
+          # larkx is FeishuZ's own upstream, and DingZ's engine carries code of the same fork: commercial use authorised (张早, 12-20); this one package under exactly this licence, nothing else
+          granted = {("larkx", "PolyForm-Noncommercial-1.0.0")}
+          for r in rows:
+              name, lic = str(r.get("Name") or r.get("name") or ""), str(r.get("License") or r.get("license") or "UNKNOWN").strip()
+              if not name: sys.exit("a package without a name")
+              if bad.search(lic) and (name.lower(), lic) not in granted: sys.exit(f"{name} ({lic})")
+          PY
+      - name: Check a Go engine's dependency licenses without publishing build diagnostics
+        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'go'
+        working-directory: src
+        env: { NAME: "${{ steps.v.outputs.name }}" }
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "License check failed" >&3' ERR
+          py=$(command -v python3 || command -v python)
+          "$py" -I - ci/out "$NAME" <<'PY'
+          # the list ci/build.sh wrote from the modules linked into the program: [{module, version, license, source, files}]
+          import glob, json, os, sys
+          out, plugin = sys.argv[1:3]
+          rows = json.load(open(os.path.join(out, "THIRD-PARTY-LICENSES.json"), encoding="utf-8"))
+          if not isinstance(rows, list) or not rows: sys.exit("no modules listed")
+          ok = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0"}
+          # WhatsAppZ's engine is given out under GPL-3.0 as a whole, its complete source beside every package (张早, 2026-12-26, as connect.angai
+          # reports it): this plugin, this module, this licence, and only with that source package in the delivery
+          granted = {("whatsappz", "go.mau.fi/libsignal", "GPL-3.0")}
+          for r in rows:
+              module, lic = str(r.get("module") or ""), str(r.get("license") or "UNKNOWN")
+              if not module: sys.exit("a module without a name")
+              if lic in ok: continue
+              if (plugin, module, lic) not in granted: sys.exit(f"{module} ({lic})")
+              if len(glob.glob(os.path.join(out, "*-source.tar.gz"))) != 1 or not os.path.isfile(os.path.join(out, "LICENSE")): sys.exit("GPL without its source")
+          PY
+      - name: Check dependency licenses without publishing build diagnostics
+        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'rust'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "License check failed" >&3' ERR
+          root=.
+          if [ -f ci/cargo-root ]; then root=$(tr -d '\r\n' < ci/cargo-root); fi      # the folder with the workspace's Cargo.lock (a path, never a command)
+          if ! printf '%s' "$root" | grep -Eq '^[A-Za-z0-9._/-]{1,80}$'; then exit 1; fi
+          if printf '%s' "$root" | grep -q '\.\.'; then exit 1; fi
+          test -f "$root/Cargo.lock"
+          py=$(command -v python3 || command -v python)
+          (cd "$root" && cargo metadata --format-version 1 --locked) > "$RUNNER_TEMP/meta.json"
+          "$py" -I - "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json <<'PY'
+          import json, re, sys
+          meta = json.load(open(sys.argv[1], encoding="utf-8"))
+          ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
+          weak = re.compile(r"^(MPL-2\.0|LGPL-.*|EPL-.*|CDDL-.*)$")
+          strong = re.compile(r"^(A?GPL-.*)$")
+          rows, bad = [], []
+          for p in meta["packages"]:
+              if p.get("source") is None:      # the workspace's own crates
+                  continue
+              lic = (p.get("license") or "UNKNOWN").replace("/", " OR ")
+              alts = [[t.strip("() ") for t in a.split(" AND ")] for a in re.split(r"\s+OR\s+", lic)]
+              def rank(t):
+                  return 0 if ok.match(t) else 1 if weak.match(t) else 3 if strong.match(t) else 2
+              best = min(max(rank(t) for t in a) for a in alts)
+              rows.append({"name": p["name"], "version": p["version"], "license": p.get("license") or "UNKNOWN", "rank": best})
+              if best == 3: bad.append(f'{p["name"]} {p["version"]} ({lic})')
+          json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+          if bad:
+              print("GPL/AGPL dependencies: " + "; ".join(bad), file=sys.stderr); sys.exit(1)
+          PY
+      - name: Every Mac program of a cross build is for Apple silicon
+        if: steps.v.outputs.test == '' && needs.plan.outputs.cross == '1' && runner.os == 'macOS'
+        working-directory: src/ci/out
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "Wrong CPU" >&3' ERR
+          python3 -I - <<'PY'
+          import os, struct, sys, tarfile, zipfile
+          seen, bad = 0, []
+          def look(label, b):
+              global seen
+              cpus = None
+              if b[:4] == b"\xcf\xfa\xed\xfe": cpus = [struct.unpack_from("<I", b, 4)[0]]
+              elif b[:4] == b"\xca\xfe\xba\xbe" and 1 <= struct.unpack_from(">I", b, 4)[0] <= 4:
+                  cpus = [struct.unpack_from(">I", b, 8 + 20 * i)[0] for i in range(struct.unpack_from(">I", b, 4)[0])]
+              if cpus is None: return
+              seen += 1
+              if cpus != [0x0100000c]: bad.append(f"{label} {[hex(c) for c in cpus]}")
+          for root, _, files in os.walk("."):
+              for f in files:
+                  p = os.path.join(root, f)
+                  if f.endswith((".tar.gz", ".tgz")):
+                      with tarfile.open(p) as t:
+                          for m in t:
+                              if m.isfile(): look(f"{p}:{m.name}", t.extractfile(m).read(4096))
+                  elif f.endswith(".zip"):
+                      with zipfile.ZipFile(p) as z:
+                          for n in z.namelist():
+                              with z.open(n) as h: look(f"{p}:{n}", h.read(4096))
+                  else:
+                      with open(p, "rb") as h: look(p, h.read(4096))
+          print(f"{seen} Mac programs")
+          if bad or not seen: sys.exit("not arm64 only: " + ("; ".join(bad) or "no program found"))
+          PY
+          echo "Apple-silicon programs only" >&3
+      - name: Verify the deliverables and make one archive
+        if: steps.v.outputs.test == ''
+        working-directory: src
+        run: |
+          set -euo pipefail
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "Deliverable check failed" >&3' ERR
+          umask 077
+          py=$(command -v python3 || command -v python)
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
+          "$py" -I - ci/out "$REF" "$tmp/delivery.tar.gz" <<'PY'
+          import hashlib, os, sys, tarfile
+          out, ref, dest = sys.argv[1:4]
+          sums = os.path.join(out, "SHA256SUMS.txt")
+          if not os.path.isfile(sums) or os.path.islink(sums): sys.exit("no SHA256SUMS.txt")
+          listed = {}
+          for line in open(sums, encoding="utf-8").read().splitlines():
+              if not line.strip(): continue
+              digest, name = line.split(None, 1)
+              name = name.lstrip("*").strip()
+              parts = name.replace("\\", "/").split("/")
+              if len(digest) != 64 or name.startswith(("/", "\\")) or ".." in parts or ":" in name: sys.exit("bad entry")
+              listed[name] = digest.lower()
+          if not listed: sys.exit("empty list")
+          extra = {"THIRD-PARTY-LICENSES.json"}      # the license step's own output; everything else the build leaves must be listed
+          present = set()
+          for root, dirs, files in os.walk(out):
+              for d in dirs:
+                  if os.path.islink(os.path.join(root, d)): sys.exit("link")
+              for f in files:
+                  path = os.path.join(root, f)
+                  if os.path.islink(path) or not os.path.isfile(path): sys.exit("not a regular file")
+                  present.add(os.path.relpath(path, out).replace(os.sep, "/"))
+          present.discard("SHA256SUMS.txt")
+          if present - set(listed) - extra: sys.exit("unlisted file")
+          for name, digest in listed.items():
+              if name in extra: continue             # regenerated by the license step, so its listed digest is not the file's
+              path = os.path.join(out, name)
+              if not os.path.isfile(path) or os.path.islink(path): sys.exit("missing file")
+              h = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""): h.update(chunk)
+              if h.hexdigest() != digest: sys.exit("digest mismatch")
+          members = sorted(set(listed) | extra)
+          lines = []
+          for name in members:
+              h = hashlib.sha256()
+              with open(os.path.join(out, name), "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""): h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {name}\n")
+          with open(os.path.join(out, "BUILD_COMMIT"), "w", encoding="utf-8", newline="\n") as fh: fh.write(ref + "\n")
+          with open(sums, "w", encoding="utf-8", newline="\n") as fh: fh.write("".join(lines) + hashlib.sha256((ref + "\n").encode()).hexdigest() + "  BUILD_COMMIT\n")
+          with tarfile.open(dest, "w:gz") as tar:
+              for name in members + ["BUILD_COMMIT", "SHA256SUMS.txt"]:
+                  info = tar.gettarinfo(os.path.join(out, name), arcname=name)
+                  info.uid = info.gid = 0; info.uname = info.gname = ""; info.mtime = 0
+                  info.mode = 0o755 if info.mode & 0o111 else 0o644
+                  with open(os.path.join(out, name), "rb") as fh: tar.addfile(info, fh)
+          PY
+      - name: Encrypt only the verified deliverables
+        if: steps.v.outputs.test == ''
+        run: |
+          set -euo pipefail
+          umask 077
+          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
+          trap 'echo "Seal failed" >&3' ERR
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -m "$RUNNER_TEMP"); fi
+          mkdir "$tmp/sealed"
+          bash "$tmp/seal.sh" "$SEAL_OPENSSL" "$tmp/recipient.pem" "$tmp/delivery.tar.gz" "$tmp/sealed/${TARGET}.cms"
+          rm -f "$tmp/delivery.tar.gz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.v.outputs.test == ''
+        with:
+          name: ${{ steps.v.outputs.name }}-${{ matrix.target }}-sealed
+          path: ${{ runner.temp }}/sealed/${{ matrix.target }}.cms
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+      - name: Seal the full log of a failed build (private; only the delivery key opens it)
+        id: log
+        if: ${{ failure() || cancelled() }}
+        run: |
+          set -euo pipefail
+          umask 077
+          exec >/dev/null 2>&1
+          tmp=$RUNNER_TEMP
+          if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -m "$RUNNER_TEMP"); fi
+          test -n "${SEAL_OPENSSL:-}" || exit 0
+          test -s "$tmp/private.log" || exit 0
+          mkdir "$tmp/sealed-log"
+          tail -c 50000000 "$tmp/private.log" | gzip -c > "$tmp/private.log.gz"
+          bash "$tmp/seal.sh" "$SEAL_OPENSSL" "$tmp/recipient.pem" "$tmp/private.log.gz" "$tmp/sealed-log/${TARGET}.log.cms"
+          rm -f "$tmp/private.log" "$tmp/private.log.gz"
+          echo made=1 >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ (failure() || cancelled()) && steps.log.outputs.made == '1' }}
+        with:
+          name: ${{ steps.v.outputs.name }}-${{ matrix.target }}-log
+          path: ${{ runner.temp }}/sealed-log/${{ matrix.target }}.log.cms
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0

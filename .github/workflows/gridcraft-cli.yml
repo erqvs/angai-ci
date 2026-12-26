@@ -1,0 +1,43 @@
+name: GridCraft public CLI
+on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-22.04, target: linux-x64}
+          - {runner: windows-2022, target: win-x64}
+          - {runner: macos-15, target: mac-arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    defaults: {run: {shell: bash}}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: storytold/gridcraft
+          ref: 607466faeaf4303b6c1f81481f7290665e64154d
+          persist-credentials: false
+          submodules: false
+      - name: Build the standalone CLI from the public lock
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 607466faeaf4303b6c1f81481f7290665e64154d
+          rustc -Vv
+          cargo build --locked --release -p gridcraft-cli --bin gridcraft-cli
+          mkdir -p out/engine
+          bin=gridcraft-cli
+          if [[ "$RUNNER_OS" = Windows ]]; then bin+=.exe; fi
+          cp "target/release/$bin" out/engine/
+          cd out
+          "engine/$bin" --help > usage.txt 2>&1
+          grep -F -- '--automation-read-root' usage.txt
+          grep -F -- '--automation-write-root' usage.txt
+          python -c 'import hashlib, sys, pathlib; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest(), " " + sys.argv[1])' "engine/$bin" | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gridcraft-cli-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 14

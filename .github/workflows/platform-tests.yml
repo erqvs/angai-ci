@@ -1,0 +1,71 @@
+name: Platform node tests
+# The platform's own node test suites on the three systems the products ship for: file IO (plugins/files, plugin-runtime's path
+# guard, plugin-ui's page half) and the launcher. Paths differ by system (separators, case, real paths, drives and volumes), and
+# these suites ran on Linux only until 12-08, when a fixture that joined with "/" refused the folder-grant case on Windows.
+# Runs in the public erqvs/angai-ci (workflows only, see package.yml); the sources come from the private erqvs/product-shell
+# through the read-only deploy key SOURCE_KEY and are not printed: only test names and counts are. Dispatched by
+# `kit/release/ci.sh dispatch platform-tests.yml`, optionally `-f ref=<commit>`.
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "product-shell commit to test", default: main, required: false }
+permissions: { contents: read }
+jobs:
+  test:
+    strategy: { fail-fast: false, matrix: { os: [macos-15, windows-latest, ubuntu-24.04] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/product-shell
+          ssh-key: "${{ secrets.SOURCE_KEY }}"
+          persist-credentials: false
+          ref: "${{ inputs.ref }}"
+          # one path per line: written as `plugins, kit` the action read `kit` as an input name and checked out plugins only,
+          # and the launcher suite then matched no file and was green with 0 tests (run 47980887483, 12-08)
+          sparse-checkout: |
+            plugins
+            kit
+            lifecycle
+            relay
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12.10" }     # the version the products ship: 3.12.4+ gives mode 0o700 a meaning on Windows
+      - name: Lifecycle cross-process lock (Windows byte locks are mandatory; #1104 Errno 13)
+        shell: bash
+        run: python lifecycle/tests/test_protected_store_lock.py -v
+      - name: License folder access list (Windows)
+        if: always()
+        shell: bash
+        run: python lifecycle/tests/test_private_dir.py -v
+      - uses: actions/setup-node@v4
+        if: always()
+        with: { node-version: "24" }
+      - name: File IO, plugin-ui and launcher suites
+        if: always()
+        shell: bash
+        run: |
+          set +e; set +o pipefail   # the runner's bash runs with -e -o pipefail; a failed suite must not stop the next one
+          status=0
+          node --version; uname -srm
+          run() {
+            echo "::group::$1"; local name=$1; shift
+            local out rc; out=$(mktemp)
+            node --test --test-reporter=tap "$@" > "$out" 2>&1; rc=$?
+            grep -E '^(not ok|# (tests|pass|fail|cancelled|skipped))' "$out"
+            if [ "$rc" -ne 0 ]; then   # each failure with its diagnostics, up to 200 lines
+              status=1; echo "FAILED: $name"
+              awk '/^not ok /{p=1} /^(ok |# (tests|pass|fail|cancelled|skipped) )/{p=0} p' "$out" | head -200
+            fi
+            grep -Eq '^# pass [1-9]' "$out" || { status=1; echo "NO TESTS RAN: $name"; }
+            rm -f "$out"
+            echo "::endgroup::"
+          }
+          run "plugins/files + plugin-runtime files" plugins/files/src/adapters/http.test.ts plugins/files/src/application/uploads.test.ts plugins/files/src/domain/rules.test.ts plugins/shared/plugin-runtime/src/files/guard.test.ts plugins/shared/plugin-runtime/src/files/paths.test.ts
+          run "plugin-ui" "plugins/shared/plugin-ui/src/*.test.ts" "plugins/shared/plugin-ui/src/*/*.test.ts" "plugins/shared/plugin-ui/src/*/*/*.test.ts"
+          run "plugin-pages" "plugins/pages/src/*.test.ts" "plugins/pages/src/*/*.test.ts"
+          run "session-docs" "plugins/session-docs/src/*/*.test.ts"
+          run "remote" "plugins/remote/src/*/*.test.ts"
+          run "data migration" plugins/updates/src/adapters/move-data-copy.test.ts plugins/updates/src/application/data-move.test.ts plugins/updates/src/domain/data-location.test.ts
+          run "launcher" kit/launcher/*.test.mjs
+          exit $status
