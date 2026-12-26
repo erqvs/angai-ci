@@ -58,5 +58,7 @@ for root, _, files in os.walk("."):
             with open(path, "rb") as fh:
                 look(path, fh.read(4096))
 print(f"{checked} executable(s) checked for {target} ({names[want]})")
+if "--require-native" in sys.argv[2:] and not checked:
+    sys.exit("no native executable for " + target)
 if bad:
     print("::error::wrong CPU for " + target + ": " + "; ".join(bad)); sys.exit(1)
