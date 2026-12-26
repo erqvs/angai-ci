@@ -14,7 +14,7 @@ name: Plugin build
 # Repositories on the SEALED_NATIVE list (the `contains(fromJSON(...))` in the build job's and sealed_native's `if`, and the id/repository pairs in
 # sealed_native's first step: FieldZ's engine, PCBZ's, SolidZ's render server, WeChatZ's, FeishuZ's, DingZ's and WhatsAppZ's runtimes, EarthZ's engine and web app) use `sealed_native`: any of linux-x64, win-x64 and mac-arm64-native in one dispatch, the commit
 # given at dispatch (a full sha; nothing pinned here), the artifact <name>-<target>-sealed holds one CMS-encrypted archive for the delivery key's
-# holder and nothing readable (core.shell 12-25). A repository joins by a line in each of those three places and `plugin-ci.sh add`.
+# holder and nothing readable (core.shell 12-25). With --ci-profile test-<name> such a run only tests: a pass delivers nothing. A repository joins by a line in each of those three places and `plugin-ci.sh add`.
 # The run log is public too: keep the build quiet about source (compiler errors print source lines).
 run-name: Plugin ${{ inputs.id }} @ ${{ inputs.ref }} (${{ inputs.targets }})
 on:
@@ -32,7 +32,7 @@ on:
       node: { description: "Node version for ci/build.sh (actions/setup-node), empty: the runner's own", default: "" }
       ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
       ci_locked: { description: "1 to hand ci/build.sh $CI_LOCKED=1 (a committed lock is expected; a plugin opts in)", default: "" }
-      ci_profile: { description: "a build profile name (debug, release, web...) handed to ci/build.sh as $CI_PROFILE; the plugin decides what it means (empty: its own default)", default: "" }
+      ci_profile: { description: "a build profile name (debug, release, web...) handed to ci/build.sh as $CI_PROFILE; the plugin decides what it means (empty: its own default). An encrypted-only repository takes only test-<name>: its tests run, nothing is delivered", default: "" }
       dep1_id: { description: "key id of a first dependency repository (optional)", default: "" }
       dep1_repo: { description: "owner/name of the first dependency repository", default: "" }
       dep1_ref: { description: "full commit sha of the first dependency", default: "" }
@@ -699,10 +699,13 @@ jobs:
         env:
           SOURCE_ID: ${{ inputs.id }}
           SOURCE_REPO: ${{ inputs.repo }}
+          PROFILE: ${{ inputs.ci_profile }}
           EXTRA: ${{ inputs.dep1_id }}${{ inputs.dep2_id }}${{ inputs.dep1_repo }}${{ inputs.dep2_repo }}${{ inputs.dep1_ref }}${{ inputs.dep2_ref }}
         run: |
           set -euo pipefail
           test -z "$EXTRA"                              # no dependency repository rides along: the source repository holds everything it needs
+          # a test run (ci_profile test-...): ci/build.sh passes or fails, nothing is delivered. No other profile here: a delivery is always the plain build
+          test=; if [ -n "$PROFILE" ]; then printf '%s' "$PROFILE" | grep -Eqx 'test-[a-z0-9-]{1,35}' && [ "$(printf '%s' "$PROFILE" | wc -l)" = 0 ] || { echo "ci_profile here is empty or test-<name>"; exit 1; }; test=1; fi
           kind=rust                                     # rust: licences from cargo metadata; python, go: from the list ci/build.sh writes
           case "$SOURCE_ID/$SOURCE_REPO" in             # the pairs (and the name of the artifact) a repository gets; the secret is SRC_KEY_<id>
             FIELDZ_FIELDCRAFT/jianzhichun/fieldz-fieldcraft) name=fieldz ;;
@@ -716,7 +719,7 @@ jobs:
             EARTHZ_RUSTGIS/jianzhichun/earthz-rustgis) name=earthz ;;
             *) exit 1 ;;
           esac
-          printf 'name=%s\nkind=%s\n' "$name" "$kind" >> "$GITHUB_OUTPUT"
+          printf 'name=%s\nkind=%s\ntest=%s\n' "$name" "$kind" "$test" >> "$GITHUB_OUTPUT"
           printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'
           case "$TARGET/$RUNNER_OS/$RUNNER_ARCH" in
             linux-x64/Linux/X64|win-x64/Windows/X64|mac-arm64-native/macOS/ARM64) ;;
@@ -796,6 +799,7 @@ jobs:
         with: { go-version-file: src/src/go.mod, cache: false }
       - name: Build the selected target
         working-directory: src
+        env: { CI_PROFILE: "${{ inputs.ci_profile }}" }
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REF"
@@ -812,8 +816,8 @@ jobs:
           log=$(mktemp "$tmp/compile.XXXXXX")
           trap 'rm -f "$log"' EXIT
           # no secret is in this step's environment (the deploy key lived in the checkout step only); Windows keeps its system variables
-          if [ "$RUNNER_OS" = Windows ]; then run=(env TARGET="$target" CARGO_NET_GIT_FETCH_WITH_CLI=true)
-          else run=(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CARGO_NET_GIT_FETCH_WITH_CLI=true); fi
+          if [ "$RUNNER_OS" = Windows ]; then run=(env TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true)
+          else run=(env -i PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true); fi
           if ! "${run[@]}" "$shell" ci/build.sh </dev/null >"$log" 2>&1; then
             # Emit only a fixed classification, never lines from a private build.
             # ci/build.sh may name the stage it failed in: a line `ci-fail: <word>` (lowercase letters, digits, dashes; at most 40), nothing else of it is shown
@@ -833,7 +837,7 @@ jobs:
             exit 1
           fi
       - name: Check a Python runtime's dependency licenses without publishing build diagnostics
-        if: steps.v.outputs.kind == 'python'
+        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'python'
         working-directory: src
         run: |
           set -euo pipefail
@@ -854,7 +858,7 @@ jobs:
               if bad.search(lic) and (name.lower(), lic) not in granted: sys.exit(f"{name} ({lic})")
           PY
       - name: Check a Go engine's dependency licenses without publishing build diagnostics
-        if: steps.v.outputs.kind == 'go'
+        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'go'
         working-directory: src
         env: { NAME: "${{ steps.v.outputs.name }}" }
         run: |
@@ -880,7 +884,7 @@ jobs:
               if len(glob.glob(os.path.join(out, "*-source.tar.gz"))) != 1 or not os.path.isfile(os.path.join(out, "LICENSE")): sys.exit("GPL without its source")
           PY
       - name: Check dependency licenses without publishing build diagnostics
-        if: steps.v.outputs.kind == 'rust'
+        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'rust'
         working-directory: src
         run: |
           set -euo pipefail
@@ -915,6 +919,7 @@ jobs:
               print("GPL/AGPL dependencies: " + "; ".join(bad), file=sys.stderr); sys.exit(1)
           PY
       - name: Verify the deliverables and make one archive
+        if: steps.v.outputs.test == ''
         working-directory: src
         run: |
           set -euo pipefail
@@ -974,6 +979,7 @@ jobs:
                   with open(os.path.join(out, name), "rb") as fh: tar.addfile(info, fh)
           PY
       - name: Encrypt only the verified deliverables
+        if: steps.v.outputs.test == ''
         run: |
           set -euo pipefail
           umask 077
@@ -985,6 +991,7 @@ jobs:
           bash "$tmp/seal.sh" "$SEAL_OPENSSL" "$tmp/recipient.pem" "$tmp/delivery.tar.gz" "$tmp/sealed/${TARGET}.cms"
           rm -f "$tmp/delivery.tar.gz"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.v.outputs.test == ''
         with:
           name: ${{ steps.v.outputs.name }}-${{ matrix.target }}-sealed
           path: ${{ runner.temp }}/sealed/${{ matrix.target }}.cms
