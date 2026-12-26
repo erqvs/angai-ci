@@ -1,0 +1,50 @@
+{
+ "cache": [],
+ "sealed": {
+  "jianzhichun/designz-render-server": {
+   "id": "DESIGNZ_RENDER_SERVER",
+   "kind": "rust",
+   "name": "designz"
+  },
+  "jianzhichun/dingz-dingtalkagentx": {
+   "id": "DINGZ_DINGTALKX",
+   "kind": "python",
+   "name": "dingz"
+  },
+  "jianzhichun/earthz-rustgis": {
+   "id": "EARTHZ_RUSTGIS",
+   "kind": "rust",
+   "name": "earthz"
+  },
+  "jianzhichun/feishuz-larkagentx": {
+   "id": "FEISHUZ_LARKX",
+   "kind": "python",
+   "name": "feishuz"
+  },
+  "jianzhichun/fieldz-fieldcraft": {
+   "id": "FIELDZ_FIELDCRAFT",
+   "kind": "rust",
+   "name": "fieldz"
+  },
+  "jianzhichun/pcbz-engine": {
+   "id": "PCBZ_ENGINE",
+   "kind": "rust",
+   "name": "pcbz"
+  },
+  "jianzhichun/solidz-render-server": {
+   "id": "SOLIDZ_RENDER_SERVER",
+   "kind": "rust",
+   "name": "solidz"
+  },
+  "jianzhichun/wechatz-agent-wechat": {
+   "id": "WECHATZ_WX",
+   "kind": "rust",
+   "name": "wechatz"
+  },
+  "jianzhichun/whatsappz-gowa": {
+   "id": "WHATSAPPZ_GOWA",
+   "kind": "go",
+   "name": "whatsappz"
+  }
+ }
+}
