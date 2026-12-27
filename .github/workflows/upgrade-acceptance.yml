@@ -1,0 +1,121 @@
+name: Installed upgrade acceptance
+# What a customer does, on hosted Windows and macOS machines: install the published installer, start it, let 自动更新 fetch the release
+# on offer, start again, and find the new release running with its shell. Nothing is built or replaced here: only public downloads.
+# Checked: the release pointer names `version`, its workbench came up on it (no fallback), the window answers, the starter is the
+# release's own shell, the Mac app's signature holds and it says why it asks for the microphone, and `plugin` is in the release.
+# Not checked: anything behind a sign-in. Dispatched by kit/release/ci.sh; screenshots, samples and logs are the artifacts.
+run-name: upgrade ${{ inputs.product }} to ${{ inputs.version }}
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: "the version on offer (0.3.110)", required: true }
+      win_setup: { description: "published Windows Setup URL", required: true }
+      mac_dmg: { description: "published Mac disk image URL", required: true }
+      product: { description: "starter and data folder name", default: AngAI, required: true }
+      plugin: { description: "a plugin the new release must hold", default: dsh-plugin-voice, required: true }
+permissions: { contents: read }
+
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - name: Install, update, start again
+        shell: pwsh
+        env: { SETUP_URL: "${{ inputs.win_setup }}", NAME: "${{ inputs.product }}", VERSION: "${{ inputs.version }}", PLUGIN: "${{ inputs.plugin }}" }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $out = Join-Path $env:RUNNER_TEMP 'out'; New-Item -ItemType Directory -Force $out | Out-Null
+          function Say($text) { "$((Get-Date).ToString('HH:mm:ss')) $text" | Tee-Object -Append (Join-Path $out 'summary.txt') | Out-Host }
+          $setup = Join-Path $env:RUNNER_TEMP 'setup.exe'; $app = Join-Path $env:RUNNER_TEMP 'installed'
+          Invoke-WebRequest -Uri $env:SETUP_URL -OutFile $setup
+          Start-Process $setup -ArgumentList '/S', "/D=$app" -Wait
+          $exe = Join-Path $app "$($env:NAME).exe"; $data = Join-Path $env:LOCALAPPDATA $env:NAME
+          if (-not (Test-Path $exe)) { Get-ChildItem $app -Recurse -Depth 1 | Out-Host; throw 'the installer put no starter there' }
+          Say "installed: $((Get-Content (Join-Path $app 'product-shell.json') -Raw -ErrorAction SilentlyContinue).Length) bytes of manifest"
+          function CurrentId { $l = Join-Path $data 'current'; $j = Join-Path $data 'current.json'
+            if (Test-Path $l -PathType Leaf) { (Get-Content $l -Raw).Trim() } elseif (Test-Path $j) { (Get-Content $j -Raw | ConvertFrom-Json).release_id } }
+          function PendingId { $p = Join-Path $data 'pending.json'; if (Test-Path $p) { try { (Get-Content $p -Raw | ConvertFrom-Json).release_id } catch { } } }
+          function Shot($name) { $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save((Join-Path $out "$name.png")); $g.Dispose(); $bmp.Dispose() }
+          function Window { Get-Process -Name $env:NAME -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1 }
+          function StopAll { $p = Window; if ($p) { $p.CloseMainWindow() | Out-Null; Start-Sleep 5 }
+            Get-Process -Name $env:NAME, node -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path.StartsWith($app) -or $_.Path.StartsWith($data)) } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 3 }
+          function Await($what, $minutes, $test) { $end = (Get-Date).AddMinutes($minutes)
+            while ((Get-Date) -lt $end) { if (& $test) { Say "$what"; return $true }; Start-Sleep 3 }; Say "NOT within $minutes min: $what"; return $false }
+          $fail = 0
+          Start-Process $exe
+          if (-not (Await 'first start: a window' 5 { Window })) { $fail++ }
+          if (-not (Await 'first start: the installed release is adopted' 8 { CurrentId })) { $fail++ }
+          Say "running: $(CurrentId)"; Start-Sleep 20; Shot '1-installed'
+          $staged = Await "自动更新 staged $env:VERSION" 20 { (PendingId) -like "$env:VERSION*" -or (CurrentId) -like "$env:VERSION*" }
+          Shot '2-staged'; StopAll
+          if (Test-Path (Join-Path $data 'logs')) { Copy-Item (Join-Path $data 'logs') (Join-Path $out 'logs-1') -Recurse }
+          if (-not $staged) { Get-ChildItem $data | Out-String | Set-Content (Join-Path $out 'data.txt'); exit 1 }
+          foreach ($round in 'second', 'third') {
+            Start-Process $exe
+            if (-not (Await "$round start: a window" 5 { Window })) { $fail++ }
+            if (-not (Await "$round start: $env:VERSION is current and nothing waits" 8 { (CurrentId) -like "$env:VERSION*" -and -not (PendingId) })) { $fail++ }
+            $frozen = 0; $seen = 0
+            for ($i = 0; $i -lt 90; $i++) { $p = Window; if ($p) { $seen++; if (-not $p.Responding) { $frozen++ } }; Start-Sleep 1 }
+            Say "$round start: window seen in $seen of 90 s, not answering in $frozen"; if ($seen -lt 60 -or $frozen -gt 15) { $fail++ }
+            Shot "3-$round"; StopAll
+          }
+          $release = Join-Path $data "releases\$(CurrentId)"
+          Say "after two starts: $(CurrentId)"; if ((CurrentId) -notlike "$env:VERSION*") { $fail++ }
+          $own = Get-ChildItem (Join-Path $release 'shell') -Filter "$($env:NAME).exe" -ErrorAction SilentlyContinue
+          $same = $own -and (Get-FileHash $own.FullName).Hash -eq (Get-FileHash $exe).Hash
+          Say "the starter is the release's shell: $same"; if (-not $same) { $fail++ }
+          $has = [bool](Get-ChildItem $release -Recurse -Directory -Filter $env:PLUGIN -ErrorAction SilentlyContinue | Select-Object -First 1)
+          Say "$($env:PLUGIN) in the release: $has"; if (-not $has) { $fail++ }
+          if (Test-Path (Join-Path $data 'logs')) { Copy-Item (Join-Path $data 'logs') (Join-Path $out 'logs-2') -Recurse }
+          Say "failed checks: $fail"; exit ([int]($fail -gt 0))
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: upgrade-win, path: "${{ runner.temp }}/out", retention-days: 7 }
+
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - name: Install, update, start again
+        env: { DMG_URL: "${{ inputs.mac_dmg }}", NAME: "${{ inputs.product }}", VERSION: "${{ inputs.version }}", PLUGIN: "${{ inputs.plugin }}" }
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"; data="$HOME/Library/Application Support/$NAME"; app="$HOME/Applications/$NAME.app"; fail=0
+          say() { echo "$(date +%T) $*" | tee -a "$out/summary.txt"; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/p.dmg" "$DMG_URL" || exit 1
+          mkdir -p "$HOME/Applications" "$RUNNER_TEMP/dmg"; hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/p.dmg" > /dev/null || exit 1
+          found=$(find "$RUNNER_TEMP/dmg" -maxdepth 2 -name '*.app' -type d | head -1); ls -la "$RUNNER_TEMP/dmg"; ditto "$found" "$app"; hdiutil detach "$RUNNER_TEMP/dmg" > /dev/null
+          current() { if [ -f "$data/current" ]; then tr -d '\r\n' < "$data/current"; elif [ -f "$data/current.json" ]; then plutil -extract release_id raw "$data/current.json"; fi; }
+          pending() { [ -f "$data/pending.json" ] && plutil -extract release_id raw "$data/pending.json" 2>/dev/null; }
+          running() { pgrep -f "$app/Contents/MacOS/" > /dev/null; }
+          await() { local what=$1 end=$((SECONDS + $2 * 60)); shift 2; while [ $SECONDS -lt $end ]; do if "$@"; then say "$what"; return 0; fi; sleep 3; done; say "NOT in time: $what"; return 1; }
+          adopted() { [ -n "$(current)" ]; }
+          staged() { case "$(pending)|$(current)" in "$VERSION"*|*"|$VERSION"*) return 0;; esac; return 1; }
+          switched() { case "$(current)" in "$VERSION"*) [ -z "$(pending)" ];; *) return 1;; esac; }
+          stop() { osascript -e "tell application \"$app\" to quit" > /dev/null 2>&1 & sleep 8; pkill -f "$[a]pp/Contents/MacOS/"; pkill -f "$data/releases/"; sleep 3; }
+          why() { /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" 2>/dev/null; }
+          say "installed; microphone text before: '$(why)'"
+          open "$app"; await 'first start: running' 3 running || fail=$((fail+1))
+          await 'first start: the installed release is adopted' 8 adopted || fail=$((fail+1))
+          say "running: $(current)"; sleep 20; screencapture -x "$out/1-installed.png"
+          await "自动更新 staged $VERSION" 20 staged; ok=$?; screencapture -x "$out/2-staged.png"; stop; cp -R "$data/logs" "$out/logs-1" 2>/dev/null
+          [ $ok = 0 ] || { ls -la "$data" | tee "$out/data.txt"; exit 1; }
+          for round in second third; do
+            open "$app"; await "$round start: running" 3 running || fail=$((fail+1))
+            await "$round start: $VERSION is current and nothing waits" 8 switched || fail=$((fail+1))
+            sleep 90; running && say "$round start: still running after 90 s" || { say "$round start: gone"; fail=$((fail+1)); }
+            screencapture -x "$out/3-$round.png"; stop
+          done
+          say "after two starts: $(current)"; switched || fail=$((fail+1))
+          release="$data/releases/$(current)"
+          codesign --verify --deep --strict "$app" 2>&1 | tee "$out/codesign.txt"; [ "${PIPESTATUS[0]}" = 0 ] && say 'the app signature holds' || { say 'the app signature is broken'; fail=$((fail+1)); }
+          codesign -d --entitlements - "$app" > "$out/entitlements.txt" 2>&1; grep -q 'device.audio-input' "$out/entitlements.txt" && say 'entitled to the microphone' || say 'no microphone entitlement'
+          [ -n "$(why)" ] && say "microphone text after: '$(why)'" || { say 'no microphone text'; fail=$((fail+1)); }
+          [ -n "$(find "$release" -type d -name "$PLUGIN" -print -quit)" ] && say "$PLUGIN is in the release" || { say "$PLUGIN is not in the release"; fail=$((fail+1)); }
+          cp -R "$data/logs" "$out/logs-2" 2>/dev/null; say "failed checks: $fail"; [ $fail = 0 ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: upgrade-mac, path: "${{ runner.temp }}/out", retention-days: 7 }
