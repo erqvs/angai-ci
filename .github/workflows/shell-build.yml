@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
       - run: cargo build --release --locked
+      - run: node --test kit/launcher/shell-swap.test.mjs      # the swap on a real bundle, with macOS's own codesign
       - run: cp target/release/product-shell product-shell-mac-arm64 && shasum -a 256 product-shell-mac-arm64
       - uses: actions/upload-artifact@v4
         with: { name: product-shell-mac-arm64, path: product-shell-mac-arm64, retention-days: 7 }
