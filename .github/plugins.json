@@ -45,6 +45,12 @@
    "kind": "rust",
    "name": "fieldz"
   },
+  "jianzhichun/homevm-zhezhengdingz": {
+   "deps": [],
+   "id": "ZHEZHENGDINGZ_ENGINE",
+   "kind": "python",
+   "name": "zhezhengdingz"
+  },
   "jianzhichun/materialz-render-server": {
    "deps": [],
    "id": "MATERIALZ_RENDER_SERVER",
