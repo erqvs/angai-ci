@@ -13,10 +13,12 @@ on:
       mac_dmg: { description: "published Mac disk image URL", required: true }
       product: { description: "starter and data folder name", default: AngAI, required: true }
       plugin: { description: "a plugin the new release must hold", default: dsh-plugin-voice, required: true }
+      targets: { description: "win, mac or both", default: both, required: true }
 permissions: { contents: read }
 
 jobs:
   win:
+    if: inputs.targets != 'mac'
     runs-on: windows-latest
     timeout-minutes: 50
     steps:
@@ -76,13 +78,14 @@ jobs:
         with: { name: upgrade-win, path: "${{ runner.temp }}/out", retention-days: 7 }
 
   mac:
+    if: inputs.targets != 'win'
     runs-on: macos-26
     timeout-minutes: 50
     steps:
       - name: Install, update, start again
         env: { DMG_URL: "${{ inputs.mac_dmg }}", NAME: "${{ inputs.product }}", VERSION: "${{ inputs.version }}", PLUGIN: "${{ inputs.plugin }}" }
         run: |
-          set -uo pipefail
+          set +e; set -uo pipefail   # GitHub's shell is `bash -e`; here a failed check is counted, not fatal
           out="$RUNNER_TEMP/out"; mkdir -p "$out"; data="$HOME/Library/Application Support/$NAME"; app="$HOME/Applications/$NAME.app"; fail=0
           say() { echo "$(date +%T) $*" | tee -a "$out/summary.txt"; }
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/p.dmg" "$DMG_URL" || exit 1
