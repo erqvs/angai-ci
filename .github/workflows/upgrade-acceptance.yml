@@ -85,7 +85,9 @@ jobs:
       - name: Install, update, start again
         env: { DMG_URL: "${{ inputs.mac_dmg }}", NAME: "${{ inputs.product }}", VERSION: "${{ inputs.version }}", PLUGIN: "${{ inputs.plugin }}" }
         run: |
-          set +e; set -uo pipefail   # GitHub's shell is `bash -e`; here a failed check is counted, not fatal
+          # GitHub's shell is `bash -e`; here a failed check is counted, not fatal. No `set -u`: macOS's bash 3.2 ends the script on an
+          # unset name with status 0, which passed a run that had stopped half way.
+          set +e; set -o pipefail
           out="$RUNNER_TEMP/out"; mkdir -p "$out"; data="$HOME/Library/Application Support/$NAME"; app="$HOME/Applications/$NAME.app"; fail=0
           say() { echo "$(date +%T) $*" | tee -a "$out/summary.txt"; }
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/p.dmg" "$DMG_URL" || exit 1
@@ -98,7 +100,7 @@ jobs:
           adopted() { [ -n "$(current)" ]; }
           staged() { case "$(pending)|$(current)" in "$VERSION"*|*"|$VERSION"*) return 0;; esac; return 1; }
           switched() { case "$(current)" in "$VERSION"*) [ -z "$(pending)" ];; *) return 1;; esac; }
-          stop() { osascript -e "tell application \"$app\" to quit" > /dev/null 2>&1 & sleep 8; pkill -f "$[a]pp/Contents/MacOS/"; pkill -f "$data/releases/"; sleep 3; }
+          stop() { osascript -e "tell application \"$app\" to quit" > /dev/null 2>&1 & sleep 8; pkill -f "$app/Contents/MacOS/";pkill -f "$data/releases/"; sleep 3; }
           why() { /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" 2>/dev/null; }
           say "installed; microphone text before: '$(why)'"
           open "$app"; await 'first start: running' 3 running || fail=$((fail+1))
