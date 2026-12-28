@@ -29,6 +29,8 @@ jobs:
             kit
             lifecycle
             relay
+            linux-host
+            installer/linux
       - uses: actions/setup-python@v5
         with: { python-version: "3.12.10" }     # the version the products ship: 3.12.4+ gives mode 0o700 a meaning on Windows
       - name: Lifecycle cross-process lock (Windows byte locks are mandatory; #1104 Errno 13)
@@ -41,6 +43,10 @@ jobs:
       - uses: actions/setup-node@v4
         if: always()
         with: { node-version: "24" }
+      - name: The dsh package the pages suite imports (plugins/pages refuses with its HarnessError)
+        if: always()
+        shell: bash
+        run: npm install --prefix plugins --no-save --ignore-scripts --no-audit --no-fund --loglevel=error @deepseek-ai/dsh-llm@0.4.0-rc.1
       - name: File IO, plugin-ui and launcher suites
         if: always()
         shell: bash
