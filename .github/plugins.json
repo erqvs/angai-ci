@@ -51,6 +51,12 @@
    "kind": "python",
    "name": "zhezhengdingz"
   },
+  "jianzhichun/mailz-mailx": {
+   "deps": [],
+   "id": "MAILX_ENGINE",
+   "kind": "python",
+   "name": "mailx"
+  },
   "jianzhichun/materialz-render-server": {
    "deps": [],
    "id": "MATERIALZ_RENDER_SERVER",
