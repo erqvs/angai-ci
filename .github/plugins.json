@@ -84,7 +84,7 @@
   "jianzhichun/paut-dsh": {
    "deps": [],
    "id": "PAUT_DSH",
-   "kind": "python",
+   "kind": "modules",
    "name": "paut"
   },
   "jianzhichun/pcbz-engine": {

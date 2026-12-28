@@ -78,7 +78,7 @@ jobs:
       include: ${{ steps.m.outputs.include }}
       mode: ${{ steps.m.outputs.mode }}      # public (build) | sealed (sealed_native)
       name: ${{ steps.m.outputs.name }}      # sealed: the artifact's name
-      kind: ${{ steps.m.outputs.kind }}      # sealed: rust | python | go | node
+      kind: ${{ steps.m.outputs.kind }}      # sealed: rust | python | go | node | modules
       cross: ${{ steps.m.outputs.cross }}    # 1 when an Intel Mac makes the Apple-silicon program
       cache: ${{ steps.m.outputs.cache }}    # public: 1 keeps the compiled public dependencies
     steps:
@@ -147,7 +147,7 @@ jobs:
           mac = os.environ["IN_MAC"] or (how or {}).get("mac", "")
           if mac not in ("", "apple", "intel", "apple-first"):
               raise SystemExit("mac is apple, intel or apple-first")
-          if mac == "intel" and (os.environ["IN_PYAPP"] == "true" or how and how["kind"] in ("python", "node")):
+          if mac == "intel" and (os.environ["IN_PYAPP"] == "true" or how and how["kind"] in ("python", "node", "modules")):
               raise SystemExit("a Python or Node application is not cross-compiled: it needs an Apple-silicon machine")
           cross = mac == "intel"
           if cross:      # its ci/build.sh names the Apple target; Apple-silicon machines are the scarce ones, Intel ones take twice as long
@@ -516,7 +516,7 @@ jobs:
             exit 1
           fi
       - name: Check a Python runtime's dependency licenses without publishing build diagnostics
-        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'python'
+        if: steps.v.outputs.test == '' && (steps.v.outputs.kind == 'python' || steps.v.outputs.kind == 'modules')
         working-directory: src
         run: |
           set -euo pipefail
