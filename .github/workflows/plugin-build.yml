@@ -126,7 +126,7 @@ jobs:
           low = [r.lower() for r in repos]
           sealed, how = known["sealed"], known["sealed"].get(low[0])
           if any(r in known["refused"] for r in low):
-              raise SystemExit("this repository is not built any more (the registry's `refused`)")
+              raise SystemExit("this repository is not built on GitHub (the registry's `refused`)")
           if any(r in sealed for r in low[1:]):
               raise SystemExit("an encrypted-only repository cannot be the dependency of another build")
           if how and "members" in how:

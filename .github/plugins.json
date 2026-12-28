@@ -1,11 +1,28 @@
 {
- "cache": [
-  "jianzhichun/pdfz-pdfcraft"
- ],
+ "cache": [],
  "refused": [
-  "jianzhichun/fieldz-native-private"
+  "jianzhichun/deckz-deckcraft",
+  "jianzhichun/dsh-plugin-gridz",
+  "jianzhichun/dsh-plugin-wordz",
+  "jianzhichun/fieldz-native-private",
+  "jianzhichun/figz-figcraft",
+  "jianzhichun/lightz-render-server",
+  "jianzhichun/photoz-photocraft",
+  "jianzhichun/vectorz-vectorcraft"
  ],
  "sealed": {
+  "jianzhichun/cadz-render-server": {
+   "deps": [
+    {
+     "id": "craft_render_host",
+     "repo": "jianzhichun/craft-render-host"
+    }
+   ],
+   "id": "CADZ_RENDER_SERVER",
+   "kind": "rust",
+   "mac": "intel",
+   "name": "cadz"
+  },
   "jianzhichun/designz-render-server": {
    "deps": [],
    "id": "DESIGNZ_RENDER_SERVER",
@@ -64,11 +81,28 @@
    "mac": "intel",
    "name": "materialz"
   },
+  "jianzhichun/paut-dsh": {
+   "deps": [],
+   "id": "PAUT_DSH",
+   "kind": "python",
+   "name": "paut"
+  },
   "jianzhichun/pcbz-engine": {
    "deps": [],
    "id": "PCBZ_ENGINE",
    "kind": "rust",
    "name": "pcbz"
+  },
+  "jianzhichun/pdfz-pdfcraft": {
+   "deps": [
+    {
+     "id": "craft_render_host",
+     "repo": "jianzhichun/craft-render-host"
+    }
+   ],
+   "id": "PDFZ_PDFCRAFT",
+   "kind": "rust",
+   "name": "pdfz"
   },
   "jianzhichun/redbookz-catbus": {
    "members": {

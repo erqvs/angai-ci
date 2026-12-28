@@ -1,0 +1,17 @@
+name: Windows freeze events
+# tests/native-workbench/watchdog_windows.py on a real WebView2 window. By hand, when src/watchdog.rs or src/page_process.rs changes.
+on:
+  workflow_dispatch:
+    inputs:
+      ref: { description: "product-shell commit (full sha)", required: true }
+permissions: { contents: read }
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+      - run: cargo build --release --locked --features watchdog-drill
+      - run: pip install psutil==7.0.0
+      - run: python tests/native-workbench/watchdog_windows.py
