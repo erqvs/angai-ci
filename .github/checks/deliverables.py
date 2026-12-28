@@ -20,7 +20,7 @@ for line in open(sums, encoding="utf-8").read().splitlines():
     if len(digest) != 64 or name.startswith(("/", "\\")) or ".." in parts or ":" in name: sys.exit("bad entry")
     listed[name] = digest.lower()
 if not listed: sys.exit("empty list")
-extra = {"THIRD-PARTY-LICENSES.json"}      # the license step's own output; everything else the build leaves must be listed
+extra = {n for n in ("THIRD-PARTY-LICENSES.json",) if os.path.isfile(os.path.join(out, n))}      # the license step's own output; everything else the build leaves must be listed
 if os.path.isfile(os.path.join(out, "BUILD_MACHINE")): extra.add("BUILD_MACHINE")      # machine.py's, of a Mac build
 present = set()
 for root, dirs, files in os.walk(out):

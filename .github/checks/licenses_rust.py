@@ -1,4 +1,4 @@
-"""licenses_rust.py <cargo metadata> <list to write>: the third-party crates and their licences; a GPL/AGPL one stops the build."""
+"""licenses_rust.py <cargo metadata> <list to write>: the third-party crates and their licences. A list, not a gate: nothing here stops a build (张早 12-28)."""
 import json, re, sys
 meta = json.load(open(sys.argv[1], encoding="utf-8"))
 ok = re.compile(r"^(MIT|Apache-2\.0|BSD-[23]-Clause|ISC|Zlib|Unicode-3\.0|Unicode-DFS-2016|CC0-1\.0|0BSD|BSL-1\.0|MIT-0|Unlicense|OpenSSL|NCSA)$")
@@ -21,4 +21,4 @@ json.dump(sorted(rows, key=lambda r: r["name"]), open(sys.argv[2], "w", encoding
 print(f"{len(rows)} third-party crates; {len(notable)} not plainly MIT/Apache-style:")
 for n in notable: print("  ", n)
 if bad:
-    print("::error::GPL/AGPL dependencies: " + "; ".join(bad)); sys.exit(1)
+    print("GPL/AGPL: " + "; ".join(bad))

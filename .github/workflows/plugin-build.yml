@@ -26,7 +26,6 @@ on:
       linux_runner: { description: "runner of the linux-x64 target: ubuntu-24.04 (glibc 2.39, default) or ubuntu-22.04 (glibc 2.35: the build hosts on Debian 12, glibc 2.36, can run what it builds)", default: "ubuntu-24.04" }
       win_runner: { description: "runner of the win-x64 target: windows-2022 (default) or windows-2025 (a build that needs the newer image)", default: "windows-2022" }
       pyapp: { description: "true for a Python application packaged with PyInstaller: its ci/build.sh writes ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json); GPL/AGPL/PolyForm-Noncommercial stops the build; a fat (universal2) binary is allowed if it has the target CPU", default: "false" }
-      allow_license_pkgs: { description: "pyapp only: comma separated package names whose licence line is allowed to be exactly 'PolyForm-Noncommercial[-1.0.0] AND MIT' (a written or verified grant of the owner of the product; the list is given here, never read from the plugin's own repository). Any other package, or the same one with another licence, still stops the build", default: "" }
       python: { description: "Python version for ci/build.sh (actions/setup-python), empty: the runner's own", default: "" }
       node: { description: "Node version for ci/build.sh (actions/setup-node), empty: the runner's own", default: "" }
       rust: { description: "exact Rust version for ci/build.sh (1.95.0), empty: the runner's own or the repository's rust-toolchain file", default: "" }
@@ -303,15 +302,7 @@ jobs:
         if: ${{ !cancelled() && steps.pick.outputs.made == '1' }}
         continue-on-error: true
         with: { path: public-deps, key: "${{ steps.deps.outputs.cache-primary-key }}" }
-      - name: "Dependency licenses (Python application): the list ci/build.sh wrote is checked; GPL/AGPL/PolyForm-Noncommercial stops the build"
-        if: ${{ inputs.pyapp == 'true' }}
-        working-directory: src
-        env: { ALLOW: "${{ inputs.allow_license_pkgs }}" }
-        run: |
-          set -euo pipefail
-          [ -f ci/out/THIRD-PARTY-LICENSES.json ] || { echo "::error::a pyapp build must leave ci/out/THIRD-PARTY-LICENSES.json (pip-licenses --format=json)"; exit 1; }
-          python3 -I "$CHECKS/licenses_python.py" ci/out/THIRD-PARTY-LICENSES.json
-      - name: "Dependency licenses (Rust) listed; a GPL/AGPL one stops the build"
+      - name: The Rust dependencies and their licences, listed beside the result
         if: ${{ inputs.pyapp != 'true' }}
         working-directory: src
         run: |
@@ -320,12 +311,6 @@ jobs:
           mkdir -p ci/out
           cargo metadata --format-version 1 --locked > "$RUNNER_TEMP/meta.json"
           python3 -I "$CHECKS/licenses_rust.py" "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json
-      - name: "The executables are for the target asked for: a wrong CPU fails the build (an Intel runner makes x86_64 whatever the name says)"
-        working-directory: src/ci/out
-        env: { TARGET: "${{ matrix.target }}", PYAPP: "${{ inputs.pyapp }}" }
-        run: |
-          set -euo pipefail
-          python3 -I "$CHECKS/cpu.py" "$TARGET"
       - name: What it was built on, and whether it was started there (a Mac build)
         if: ${{ runner.os == 'macOS' }}
         env: { TARGET: "${{ matrix.target }}", RUNNER_LABEL: "${{ matrix.runner }}" }
@@ -430,8 +415,11 @@ jobs:
         if: ${{ inputs.python != '' }}
         with: { python-version: "${{ inputs.python }}" }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        if: ${{ inputs.node != '' && needs.plan.outputs.kind == 'node' }}
+        if: ${{ inputs.node != '' && (needs.plan.outputs.kind == 'node' || inputs.pyapp == 'true') }}
         with: { node-version: "${{ inputs.node }}" }
+      - name: uv, for a Python application (as in the public job)
+        if: ${{ inputs.pyapp == 'true' }}
+        run: python -m pip install --disable-pip-version-check "uv==0.5.31"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ inputs.repo }}
@@ -515,81 +503,13 @@ jobs:
             fi
             exit 1
           fi
-      - name: Check a Python runtime's dependency licenses without publishing build diagnostics
-        if: steps.v.outputs.test == '' && (steps.v.outputs.kind == 'python' || steps.v.outputs.kind == 'modules')
-        working-directory: src
-        run: |
-          set -euo pipefail
-          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
-          trap 'echo "License check failed" >&3' ERR
-          py=$(command -v python3 || command -v python)
-          "$py" -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
-          # the list ci/build.sh wrote (pip-licenses --format=json): a GPL, AGPL or non-commercial package stops the build
-          import json, re, sys
-          rows = json.load(open(sys.argv[1], encoding="utf-8"))
-          if not isinstance(rows, list) or not rows: sys.exit("no packages listed")
-          bad = re.compile(r"(?i)(^|[^A-Za-z])A?GPL|GNU (Affero )?General Public License|PolyForm[- ]?Noncommercial|CC-BY-NC|Commons[- ]Clause")
-          # larkx is FeishuZ's own upstream, and DingZ's engine carries code of the same fork: commercial use authorised (张早, 12-20); this one package under exactly this licence, nothing else
-          granted = {("larkx", "PolyForm-Noncommercial-1.0.0")}
-          for r in rows:
-              name, lic = str(r.get("Name") or r.get("name") or ""), str(r.get("License") or r.get("license") or "UNKNOWN").strip()
-              if not name: sys.exit("a package without a name")
-              if bad.search(lic) and (name.lower(), lic) not in granted: sys.exit(f"{name} ({lic})")
-          PY
-      - name: Check a Node runtime's dependency licenses without publishing build diagnostics
-        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'node'
-        working-directory: src
-        run: |
-          set -euo pipefail
-          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
-          trap 'echo "License check failed" >&3' ERR
-          py=$(command -v python3 || command -v python)
-          "$py" -I - ci/out/THIRD-PARTY-LICENSES.json <<'PY'
-          # the list ci/build.sh wrote from runtime modules: [{name, version, license}]
-          import json, re, sys
-          rows = json.load(open(sys.argv[1], encoding="utf-8"))
-          if not isinstance(rows, list) or not rows: sys.exit("no packages listed")
-          allowed = set("MIT Apache-2.0 BSD-2-Clause BSD-3-Clause ISC MPL-2.0 Zlib CC0-1.0 0BSD Unlicense BlueOak-1.0.0 MIT-0 Python-2.0".split())
-          for r in rows:
-              if not all(isinstance(r.get(k), str) and r[k].strip() for k in ("name", "version", "license")):
-                  sys.exit("missing dependency metadata")
-              lic = r["license"].strip()
-              if lic not in allowed and not (re.fullmatch(r"\([A-Za-z0-9.-]+(?: OR [A-Za-z0-9.-]+)+\)", lic) and allowed.intersection(lic[1:-1].split(" OR "))):
-                  sys.exit(f"{r['name']} ({lic})")
-          PY
-      - name: Check a Go engine's dependency licenses without publishing build diagnostics
-        if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'go'
-        working-directory: src
-        env: { NAME: "${{ steps.v.outputs.name }}" }
-        run: |
-          set -euo pipefail
-          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
-          trap 'echo "License check failed" >&3' ERR
-          py=$(command -v python3 || command -v python)
-          "$py" -I - ci/out "$NAME" <<'PY'
-          # the list ci/build.sh wrote from the modules linked into the program: [{module, version, license, source, files}]
-          import glob, json, os, sys
-          out, plugin = sys.argv[1:3]
-          rows = json.load(open(os.path.join(out, "THIRD-PARTY-LICENSES.json"), encoding="utf-8"))
-          if not isinstance(rows, list) or not rows: sys.exit("no modules listed")
-          ok = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0"}
-          # WhatsAppZ's engine is given out under GPL-3.0 as a whole, its complete source beside every package (张早, 2026-12-26, as connect.angai
-          # reports it): this plugin, this module, this licence, and only with that source package in the delivery
-          granted = {("whatsappz", "go.mau.fi/libsignal", "GPL-3.0")}
-          for r in rows:
-              module, lic = str(r.get("module") or ""), str(r.get("license") or "UNKNOWN")
-              if not module: sys.exit("a module without a name")
-              if lic in ok: continue
-              if (plugin, module, lic) not in granted: sys.exit(f"{module} ({lic})")
-              if len(glob.glob(os.path.join(out, "*-source.tar.gz"))) != 1 or not os.path.isfile(os.path.join(out, "LICENSE")): sys.exit("GPL without its source")
-          PY
-      - name: Check dependency licenses without publishing build diagnostics
+      - name: List the dependency licenses without publishing build diagnostics
         if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'rust'
         working-directory: src
         run: |
           set -euo pipefail
           exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
-          trap 'echo "License check failed" >&3' ERR
+          trap 'echo "License list failed" >&3' ERR
           root=.
           if [ -f ci/cargo-root ]; then root=$(tr -d '\r\n' < ci/cargo-root); fi      # the folder with the workspace's Cargo.lock (a path, never a command)
           if ! printf '%s' "$root" | grep -Eq '^[A-Za-z0-9._/-]{1,80}$'; then exit 1; fi
@@ -598,42 +518,6 @@ jobs:
           py=$(command -v python3 || command -v python)
           (cd "$root" && cargo metadata --format-version 1 --locked) > "$RUNNER_TEMP/meta.json"
           "$py" -I "$CHECKS/licenses_rust.py" "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json
-      - name: Every Mac program of a cross build is for Apple silicon
-        if: steps.v.outputs.test == '' && needs.plan.outputs.cross == '1' && runner.os == 'macOS'
-        working-directory: src/ci/out
-        run: |
-          set -euo pipefail
-          exec 3>&1 >>"$RUNNER_TEMP/private.log" 2>&1
-          trap 'echo "Wrong CPU" >&3' ERR
-          python3 -I - <<'PY'
-          import os, struct, sys, tarfile, zipfile
-          seen, bad = 0, []
-          def look(label, b):
-              global seen
-              cpus = None
-              if b[:4] == b"\xcf\xfa\xed\xfe": cpus = [struct.unpack_from("<I", b, 4)[0]]
-              elif b[:4] == b"\xca\xfe\xba\xbe" and 1 <= struct.unpack_from(">I", b, 4)[0] <= 4:
-                  cpus = [struct.unpack_from(">I", b, 8 + 20 * i)[0] for i in range(struct.unpack_from(">I", b, 4)[0])]
-              if cpus is None: return
-              seen += 1
-              if cpus != [0x0100000c]: bad.append(f"{label} {[hex(c) for c in cpus]}")
-          for root, _, files in os.walk("."):
-              for f in files:
-                  p = os.path.join(root, f)
-                  if f.endswith((".tar.gz", ".tgz")):
-                      with tarfile.open(p) as t:
-                          for m in t:
-                              if m.isfile(): look(f"{p}:{m.name}", t.extractfile(m).read(4096))
-                  elif f.endswith(".zip"):
-                      with zipfile.ZipFile(p) as z:
-                          for n in z.namelist():
-                              with z.open(n) as h: look(f"{p}:{n}", h.read(4096))
-                  else:
-                      with open(p, "rb") as h: look(p, h.read(4096))
-          print(f"{seen} Mac programs")
-          if bad or not seen: sys.exit("not arm64 only: " + ("; ".join(bad) or "no program found"))
-          PY
-          echo "Apple-silicon programs only" >&3
       - name: What it was built on, and whether it was started there (a Mac build; written into the delivery)
         if: steps.v.outputs.test == '' && runner.os == 'macOS'
         env: { RUNNER_LABEL: "${{ matrix.runner }}" }

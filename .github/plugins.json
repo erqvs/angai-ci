@@ -1,9 +1,12 @@
 {
  "cache": [],
  "refused": [
+  "jianzhichun/aniz-anicraft",
+  "jianzhichun/cutz-filmcraft",
   "jianzhichun/deckz-deckcraft",
   "jianzhichun/dsh-plugin-gridz",
   "jianzhichun/dsh-plugin-wordz",
+  "jianzhichun/effectz-effectcraft",
   "jianzhichun/fieldz-native-private",
   "jianzhichun/figz-figcraft",
   "jianzhichun/lightz-render-server",
@@ -11,6 +14,12 @@
   "jianzhichun/vectorz-vectorcraft"
  ],
  "sealed": {
+  "jianzhichun/ang-client": {
+   "deps": [],
+   "id": "ANG_CLIENT",
+   "kind": "modules",
+   "name": "angclient"
+  },
   "jianzhichun/cadz-render-server": {
    "deps": [
     {
@@ -35,6 +44,12 @@
    "id": "DINGZ_DINGTALKX",
    "kind": "python",
    "name": "dingz"
+  },
+  "jianzhichun/dsh-plugin-astockz": {
+   "deps": [],
+   "id": "ASTOCKZ_PLUGIN",
+   "kind": "python",
+   "name": "astockz"
   },
   "jianzhichun/earthz-rustgis": {
    "deps": [],
@@ -131,6 +146,12 @@
    "id": "SOLIDZ_RENDER_SERVER",
    "kind": "rust",
    "name": "solidz"
+  },
+  "jianzhichun/soundz-render-server": {
+   "deps": [],
+   "id": "SOUNDZ_RENDER_SERVER",
+   "kind": "rust",
+   "name": "soundz"
   },
   "jianzhichun/texturez-render-server": {
    "deps": [
