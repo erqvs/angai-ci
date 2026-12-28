@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
       - run: cargo build --release --locked
       - run: node --test kit/launcher/shell-swap.test.mjs      # the swap on a real bundle, with macOS's own codesign
       - run: cp target/release/product-shell product-shell-mac-arm64 && shasum -a 256 product-shell-mac-arm64
@@ -31,7 +31,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
       - name: The system libraries a Linux window, tray and WebView need
         run: |
           sudo apt-get update
@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
       - run: sudo apt-get update && sudo apt-get install -y musl-tools && rustup target add x86_64-unknown-linux-musl
       - run: cd linux-host && cargo test --release --locked --target x86_64-unknown-linux-musl && cargo build --release --locked --target x86_64-unknown-linux-musl
       - run: cp linux-host/target/x86_64-unknown-linux-musl/release/product-linux-host . && sha256sum product-linux-host
@@ -60,7 +60,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
       - run: cargo build --release --locked
       - shell: bash
         run: cp target/release/product-shell.exe product-shell-win-x64.exe && sha256sum product-shell-win-x64.exe
@@ -73,7 +73,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ github.repository_owner }}/product-shell", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
+        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.ref }}" }
       - shell: pwsh
         run: New-Item -ItemType Directory out | Out-Null; ./kit/build/member-job.ps1 -OutputDirectory out; Get-Content out/MemberJob.json
       - uses: actions/upload-artifact@v4

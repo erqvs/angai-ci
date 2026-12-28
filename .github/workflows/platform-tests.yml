@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/product-shell
+          repository: ${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}
           ssh-key: "${{ secrets.SOURCE_KEY }}"
           persist-credentials: false
           ref: "${{ inputs.ref }}"

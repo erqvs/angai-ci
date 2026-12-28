@@ -22,7 +22,7 @@ jobs:
           if ($env:DIGEST -cnotmatch '\A[a-f0-9]{64}\z' -or $env:NONCE -cnotmatch '\A[a-f0-9]{24}\z' -or $env:PROBE -cnotin @('version','render')) { throw 'invalid probe' }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          repository: ${{ github.repository_owner }}/product-shell
+          repository: ${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}
           ref: refs/heads/ci-probe/${{ inputs.nonce }}
           ssh-key: ${{ secrets.SOURCE_KEY }}
           persist-credentials: false
