@@ -35,15 +35,14 @@ jobs:
       - working-directory: src
         env:
           SCCACHE_IDLE_TIMEOUT: '0'
+          CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+          CARGO_TERM_COLOR: never
           SEED_PRODUCT: fieldz
           SEED_RUNNER: ${{ matrix.runner }}
           RUSTC_WRAPPER: ${{ steps.tools.outputs.wrapper }}
           SCCACHE_DIR: ${{ steps.tools.outputs.cache }}
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_RELEASE_DEBUG: '0'
-          CARGO_PROFILE_RELEASE_LTO: thin
-          CARGO_PROFILE_RELEASE_OPT_LEVEL: '3'
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: |
           set -euo pipefail
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
@@ -54,7 +53,6 @@ jobs:
           jobs=4; target=(--frozen)
           if [[ $RUNNER_OS == Windows ]]; then
             base=$(cygpath -m "$base"); jobs=3; target=(--frozen --target x86_64-pc-windows-msvc)
-            export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
           fi
           python3 -I - <<'PY'
           from pathlib import Path
@@ -71,6 +69,7 @@ jobs:
               raise SystemExit('unexpected public curve adapter')
           curves.write_text(text.replace(old, 'be.nurbs.as_deref().unwrap_or(&be.curve).clone()'), encoding='utf-8')
           PY
+          # Use the upstream release profile and target config, not extra CARGO_* cache keys.
           cargo metadata --format-version 1 > /dev/null
           python3 -I - <<'PY'
           from pathlib import Path
@@ -87,6 +86,9 @@ jobs:
                   raise SystemExit(f'{name}: unexpected Windows dependency')
           PY
           cargo vendor --locked "$base/vendor" > "$base/cargo/config.toml"
+          if [[ $RUNNER_OS == Windows ]] && ! grep -qsF 'target-feature=+crt-static' .cargo/config.toml; then
+            printf '\n[target.x86_64-pc-windows-msvc]\nrustflags = ["-C", "target-feature=+crt-static"]\n' >> "$base/cargo/config.toml"
+          fi
           # The public build helpers resolve repo inputs two levels above each vendored crate.
           python3 -I - "$base" <<'PY'
           from pathlib import Path

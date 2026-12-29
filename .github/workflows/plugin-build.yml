@@ -475,6 +475,9 @@ jobs:
         working-directory: src
         env:
           CI_PROFILE: ${{ inputs.ci_profile || (needs.plan.outputs.kind == 'node' && needs.plan.outputs.name) || '' }}
+          SEED_PRODUCT: ${{ steps.v.outputs.name }}
+          SEED_STATUS: ${{ steps.public_seed.outputs.status }}
+          SEED_RESTORE_MS: ${{ steps.public_seed.outputs.restore_ms }}
           SEED_WRAPPER: ${{ steps.public_seed.outputs.wrapper }}
           SEED_CACHE: ${{ steps.public_seed.outputs.cache }}
         run: |
@@ -502,15 +505,27 @@ jobs:
           # Only the producer uploads a cache. No remote cache credentials reach rustc or the plugin.
           wrapper=${SEED_WRAPPER:-}; cache=${SEED_CACHE:-}
           if [ -n "$wrapper" ] && [ -n "$cache" ]; then
-            seed=(RUSTC_WRAPPER="$wrapper" SCCACHE_DIR="$cache" SCCACHE_LOCAL_RW_MODE=READ_ONLY SCCACHE_IGNORE_SERVER_IO_ERROR=1)
+            seed=(RUSTC_WRAPPER="$wrapper" SCCACHE_DIR="$cache" SCCACHE_LOCAL_RW_MODE=READ_ONLY SCCACHE_IGNORE_SERVER_IO_ERROR=1 SCCACHE_IDLE_TIMEOUT=0 CARGO_TERM_COLOR=never)
             if "${run[@]}" "${seed[@]}" "$wrapper" --start-server >>"$log" 2>&1; then
               run+=("${seed[@]}")
-              check_hits=1
+              SEED_STATUS=active
             else
-              echo "Public cache unavailable; using normal compilation"
+              SEED_STATUS=start_failed
             fi
           fi
-          if ! "${run[@]}" "$shell" ci/build.sh </dev/null >>"$log" 2>&1; then
+          observer=; timings=
+          if [[ $SEED_PRODUCT == solidz || $SEED_PRODUCT == fieldz ]] && [ -z "$CI_PROFILE" ] && command -v node >/dev/null; then
+            if timings=$(mktemp -d "$tmp/cargo-report.XXXXXXXX"); then
+              run+=(CI_CARGO_TIMINGS_DIR="$timings")
+              node "$CHECKS/cargo_metrics.mjs" "$timings" "$tmp/cargo-metrics.json" </dev/null >>"$log" 2>&1 & observer=$!
+            fi
+          fi
+          failed=0
+          "${run[@]}" "$shell" ci/build.sh </dev/null >>"$log" 2>&1 || failed=1
+          if [ -n "$observer" ]; then
+            if touch "$timings/done"; then wait "$observer" || :; fi
+          fi
+          if [ "$failed" = 1 ]; then
             # Emit only a fixed classification, never lines from a private build.
             # ci/build.sh may name the stage it failed in: a line `ci-fail: <word>` (lowercase letters, digits, dashes; at most 40), nothing else of it is shown
             stage=$(grep -aoE '^ci-fail: [a-z][a-z0-9-]{0,39}$' "$log" | tail -1 || true)
@@ -528,11 +543,9 @@ jobs:
             fi
             exit 1
           fi
-          if [ "${check_hits:-}" = 1 ]; then
-            # Nothing from the private compiler log or cache keys is printed.
-            if "${run[@]}" "$wrapper" --show-stats 2>>"$log" | grep -Eq '^Cache hits[[:space:]]+[1-9][0-9]*[[:space:]]*$'; then
-              echo 'Public Rust seed hit'
-            fi
+          if [[ $SEED_PRODUCT == solidz || $SEED_PRODUCT == fieldz ]] && [ -z "$CI_PROFILE" ]; then
+            # The summary is part of the encrypted payload only. Never print compiler counters here.
+            python3 -I "$CHECKS/public_seed.py" metrics "$tmp/seed-metrics.json" >>"$log" 2>&1 || :
           fi
       - name: List the dependency licenses without publishing build diagnostics
         if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'rust'
@@ -567,7 +580,7 @@ jobs:
           py=$(command -v python3 || command -v python)
           tmp=$RUNNER_TEMP
           if [ "$RUNNER_OS" = Windows ]; then tmp=$(cygpath -u "$RUNNER_TEMP"); fi
-          "$py" -I "$CHECKS/deliverables.py" ci/out "$REF" "$tmp/delivery.tar.gz"
+          "$py" -I "$CHECKS/deliverables.py" ci/out "$REF" "$tmp/delivery.tar.gz" "$tmp/seed-metrics.json" "$tmp/cargo-metrics.json"
       - name: Encrypt only the verified deliverables
         if: steps.v.outputs.test == ''
         run: |

@@ -30,6 +30,12 @@ if provided:
     if set(listed) - present: sys.exit("missing file")
 present.discard("BUILD_COMMIT")
 if not present: sys.exit("empty list")
+# Attach only the runner's private report after validating the plugin's own file list.
+for report, name in zip(sys.argv[4:], ("BUILD_CACHE.json", "BUILD_CARGO.json")):
+    if os.path.isfile(report) and not os.path.islink(report) and name not in present and os.path.getsize(report) <= 1024:
+        with open(report, "rb") as src, open(os.path.join(out, name), "xb") as dst:
+            dst.write(src.read(1024))
+        present.add(name)
 
 
 class HashReader:

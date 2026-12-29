@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 VERSION = '0.23.0'
@@ -36,10 +37,30 @@ def recipe():
     return RECIPES[os.environ.get('SEED_PRODUCT', 'solidz')]
 
 
+# Only add a historical workflow hash after reviewing it for identical compiler inputs.
+COMPATIBLE = {'public-rust': frozenset(), 'public-field': frozenset()}
+
+
+def workflow_hash(name):
+    return digest(Path(__file__).resolve().parents[1] / 'workflows' / (name + '-seed.yml'))
+
+
+def select_pin(entries, product, runner, *, image=None):
+    name, _ = RECIPES[product]
+    pin = entries.get(name, {}).get(runner)
+    if not pin or pin.get('expires', '') <= time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()):
+        return None
+    if pin.get('recipe') not in COMPATIBLE[name] and pin.get('recipe') != workflow_hash(name):
+        return None
+    for key in ('image', 'version', 'arch'):
+        if not pin.get(key) or (image is not None and pin[key] != image.get(key)):
+            return None
+    return pin
+
+
 def identity():
     # The recipe changes with its workflow, not the consuming repository's revision.
-    workflow = Path(__file__).resolve().parents[1] / 'workflows' / (recipe()[0] + '-seed.yml')
-    return dict(source=recipe()[1], recipe=digest(workflow), tool=VERSION, image=os.environ['ImageOS'],
+    return dict(source=recipe()[1], recipe=workflow_hash(recipe()[0]), tool=VERSION, image=os.environ['ImageOS'],
                 version=os.environ['ImageVersion'], arch=os.environ['RUNNER_ARCH'], runner=os.environ['SEED_RUNNER'])
 
 
@@ -151,7 +172,33 @@ def finish():
     print(f'Public cache: {count} objects, {size} bytes')
 
 
+def metrics(dest):
+    status = os.environ.get('SEED_STATUS')
+    if status not in ('active', 'start_failed', 'no_pin'):
+        status = 'restore_failed'
+    elapsed = os.environ.get('SEED_RESTORE_MS', '')
+    report = dict(status=status, restoreMs=int(elapsed) if elapsed.isdecimal() else None,
+                  hits=None, misses=None, readHitMs=None)
+    if status == 'active':
+        try:
+            raw = subprocess.check_output([os.environ['SEED_WRAPPER'], '--show-stats', '--stats-format=json'],
+                                          stderr=subprocess.DEVNULL, timeout=8)
+            data = json.loads(raw)
+            if not data.get('effective_cache_mode'):
+                raise ValueError('no responding cache server')
+            stats = data['stats']
+            hits, misses = (sum(stats[k]['counts'].values()) for k in ('cache_hits', 'cache_misses'))
+            duration = stats['cache_read_hit_duration']
+            report.update(hits=hits, misses=misses, readHitMs=duration['secs']*1000 + duration['nanos']//1000000)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError):
+            report['status'] = 'stats_unavailable'
+    with dest.open('x', encoding='utf-8') as f:
+        json.dump(report, f)
+
+
 def main():
+    if sys.argv[1] == 'metrics':
+        return metrics(Path(sys.argv[2]))
     if sys.argv[1] == 'finish':
         return finish()
     producing = sys.argv[1] == 'produce'
@@ -159,9 +206,10 @@ def main():
         if sys.argv[1] != 'restore':
             raise ValueError('expected restore or produce')
         pins = json.loads(Path(__file__).with_name('public-seeds.json').read_text())
-        pin = pins.get(os.environ['GITHUB_REPOSITORY'], {}).get(recipe()[0], {}).get(os.environ['SEED_RUNNER'])
+        pin = select_pin(pins.get(os.environ['GITHUB_REPOSITORY'], {}), os.environ.get('SEED_PRODUCT', 'solidz'),
+                         os.environ['SEED_RUNNER'], image=identity())
         if not pin:
-            return
+            return 'no_pin'
     root = Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP'], prefix='public-seed-'))
     if producing:
         (root / 'cache').mkdir()
@@ -178,4 +226,13 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1] == 'restore':
+        started = time.monotonic()
+        state = 'restore_failed'
+        try:
+            state = main() or 'restored'
+        finally:
+            with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+                print(f'status={state}\nrestore_ms={int((time.monotonic()-started)*1000)}', file=out)
+    else:
+        main()

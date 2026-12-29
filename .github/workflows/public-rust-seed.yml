@@ -31,6 +31,8 @@ jobs:
       - working-directory: src
         env:
           SCCACHE_IDLE_TIMEOUT: '0'
+          CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+          CARGO_TERM_COLOR: never
           SEED_PRODUCT: solidz
           SEED_RUNNER: ${{ matrix.runner }}
           RUSTC_WRAPPER: ${{ steps.tools.outputs.wrapper }}
