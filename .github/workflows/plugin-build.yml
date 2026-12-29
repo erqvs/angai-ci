@@ -30,6 +30,7 @@ on:
       node: { description: "Node version for ci/build.sh (actions/setup-node), empty: the runner's own", default: "" }
       rust: { description: "exact Rust version for ci/build.sh (1.95.0), empty: the runner's own or the repository's rust-toolchain file", default: "" }
       mac: { description: "the machine of mac-arm64-native, for a ci/build.sh that can also make the Apple-silicon program on an Intel Mac: apple, intel, or apple-first (an Apple one; when GitHub has none, ci.sh moves the target to Intel). Empty: what the registry says, else apple", default: "" }
+      mac_image: { description: "Internal native image fallback after an unclaimed job (opt-in sealed builds only)", default: "" }
       timeout: { description: "minutes a target may take (10-360), empty: 180, an encrypted build 360", default: "" }
       ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
       ci_locked: { description: "1 to hand ci/build.sh $CI_LOCKED=1 (a committed lock is expected; a plugin opts in)", default: "" }
@@ -95,6 +96,7 @@ jobs:
           IN_RUST: "${{ inputs.rust }}"
           IN_TIMEOUT: "${{ inputs.timeout }}"
           IN_MAC: "${{ inputs.mac }}"
+          IN_MAC_IMAGE: "${{ inputs.mac_image }}"
           IN_PYAPP: "${{ inputs.pyapp }}"
         run: |
           python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
@@ -152,6 +154,12 @@ jobs:
           if cross:      # its ci/build.sh names the Apple target; Apple-silicon machines are the scarce ones, Intel ones take twice as long
               runners["mac-arm64-native"] = runners["macos-arm64-native"] = "macos-15-intel"
           ts = [t.strip() for t in os.environ["IN_TARGETS"].split(",") if t.strip()]
+          image = os.environ.get("IN_MAC_IMAGE", "")
+          if image:
+              if (image != "macos-26" or not how or how.get("mac_fallback") != image
+                      or mac != "apple" or ts != ["mac-arm64-native"]):
+                  raise SystemExit("not an approved native Mac fallback")
+              runners["mac-arm64-native"] = image
           if not ts or not set(ts) <= set(runners):
               raise SystemExit(f"bad targets {ts}")
           for k, v in {"mode": mode, "name": how["name"] if mode == "sealed" else "", "kind": how["kind"] if mode == "sealed" else "",
@@ -498,6 +506,10 @@ jobs:
           # no secret is in this step's environment (the deploy key lived in the checkout step only); Windows keeps its system variables
           if [ "$RUNNER_OS" = Windows ]; then run=(env CI_RAN="$RUNNER_TEMP/ci-ran" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true)
           else run=(env -i CI_RAN="$tmp/ci-ran" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true ${RUSTUP_TOOLCHAIN:+RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN"}); fi
+          # Match the product's existing Mach-O minimum on either Apple image.
+          if [ "$TARGET" = mac-arm64-native ] && [ "$BUILD_PRODUCT" = pcbz ]; then
+            run+=(MACOSX_DEPLOYMENT_TARGET=11.0)
+          fi
           # One job-local copy of the dependency graph. Windows native programs need C:/, not /c/.
           meta="$tmp/ci-cargo-metadata.json"
           if [ "$RUNNER_OS" = Windows ]; then meta=$(cygpath -m "$meta"); fi

@@ -106,6 +106,7 @@
    "deps": [],
    "id": "PCBZ_ENGINE",
    "kind": "rust",
+   "mac_fallback": "macos-26",
    "name": "pcbz"
   },
   "jianzhichun/pdfz-pdfcraft": {
