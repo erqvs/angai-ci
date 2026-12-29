@@ -1,5 +1,8 @@
 name: Public Rust dependency seed
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      windows_only: {type: boolean, default: false, description: 'Build only the Windows seed'}
 permissions: {contents: read}
 jobs:
   seed:
@@ -7,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, windows-2025, macos-15]
+        runner: ${{ fromJSON(inputs.windows_only && '["windows-2025"]' || '["ubuntu-24.04","windows-2025","macos-15"]') }}
     runs-on: ${{ matrix.runner }}
     defaults: {run: {shell: bash}}
     steps:
@@ -27,6 +30,9 @@ jobs:
         run: python3 -I ci-kit/.github/checks/public_seed.py produce
       - working-directory: src
         env:
+          SCCACHE_IDLE_TIMEOUT: '0'
+          SEED_PRODUCT: solidz
+          SEED_RUNNER: ${{ matrix.runner }}
           RUSTC_WRAPPER: ${{ steps.tools.outputs.wrapper }}
           SCCACHE_DIR: ${{ steps.tools.outputs.cache }}
           CARGO_PROFILE_RELEASE_LTO: 'false'
@@ -39,8 +45,7 @@ jobs:
           set -euo pipefail
           rustup toolchain install 1.99.1 --profile minimal --no-self-update
           cargo +1.99.1 build --release --locked -j 2 -p solidcraft-cli --lib
-          "$RUSTC_WRAPPER" --show-stats
-          "$RUSTC_WRAPPER" --stop-server
+          python3 -I ../ci-kit/.github/checks/public_seed.py finish
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: public-rust-${{ matrix.runner }}

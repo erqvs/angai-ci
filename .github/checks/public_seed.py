@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -66,11 +67,9 @@ def unpack(archive, expected, dest, pin=None):
         raise ValueError('seed digest')
     with zipfile.ZipFile(archive) as z:
         expected_recipe = identity()
-        # The first Field run had identical non-Mac arguments. Only this reviewed pre-Bash-3-fix
-        # revision, on these platforms, can use its original recipe hash.
-        if (pin and pin['run'] == 52431710449 and pin['commit'] == '32334e76c118eba7cc07e8fb5aa506bdc0285390'
-                and recipe()[0] == 'public-field' and expected_recipe['runner'] in ('ubuntu-24.04', 'windows-2022')):
-            expected_recipe['recipe'] = 'ec2d13e46a79cafa2167e8eed16e77cefcf2665843647d46f4fb01c63b0c4708'
+        # Pins bind the reviewed producer's workflow bytes, even after a later producer update.
+        if pin:
+            expected_recipe['recipe'] = pin['recipe']
         if json.loads(z.read('recipe.json')) != expected_recipe:
             raise ValueError('different recipe or runner image')
         if sum(m.file_size for m in z.infolist()) > min(8 << 30, shutil.disk_usage(dest).free // 2):
@@ -118,7 +117,43 @@ def restore(root, pin):
     archive.unlink()
 
 
+def finish():
+    live = Path(os.environ['SCCACHE_DIR'])
+    for command in ('--show-stats', '--stop-server'):
+        try:
+            subprocess.run([os.environ['RUSTC_WRAPPER'], command], check=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            print(f'sccache {command} unavailable; checking disk entries instead')
+    # Publish only completed local object ZIPs in sccache's two-level hex buckets.
+    # Exclude scratch files, preprocessor metadata, links and partial writes.
+    if live.is_symlink() or not live.is_dir():
+        raise ValueError('missing local cache')
+    bundle = live.parent / 'bundle'
+    bundle.mkdir()
+    count = size = 0
+    for path in live.glob('*/*/*'):
+        key = path.name
+        if not re.fullmatch('[0-9a-f]{16,128}', key) or path.relative_to(live).parts != (key[0], key[1], key):
+            continue
+        if path.resolve() != live.resolve() / key[0] / key[1] / key or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError('unsafe cache object')
+        dest = bundle / 'cache' / key[0] / key[1] / key
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        path.rename(dest)
+        with zipfile.ZipFile(dest) as obj:
+            if not any(info.file_size for info in obj.infolist()) or obj.testzip() is not None:
+                raise ValueError('invalid cache object')
+        count += 1
+        size += dest.stat().st_size
+    if not count or size > 8 << 30:
+        raise ValueError('empty or oversized cache')
+    (bundle / 'recipe.json').write_text(json.dumps(identity()))
+    print(f'Public cache: {count} objects, {size} bytes')
+
+
 def main():
+    if sys.argv[1] == 'finish':
+        return finish()
     producing = sys.argv[1] == 'produce'
     if not producing:
         if sys.argv[1] != 'restore':
@@ -129,17 +164,16 @@ def main():
             return
     root = Path(tempfile.mkdtemp(dir=os.environ['RUNNER_TEMP'], prefix='public-seed-'))
     if producing:
-        (root / 'bundle' / 'cache').mkdir(parents=True)
-        (root / 'bundle' / 'recipe.json').write_text(json.dumps(identity()))
+        (root / 'cache').mkdir()
     else:
         restore(root, pin)
     os.environ.pop('GH_TOKEN', None)
     exe = tool(root)
-    dest = (root / 'bundle' if producing else root) / 'cache'
+    dest = root / 'cache'
     # Export only after the whole restore has succeeded. Never start a server with a GitHub token.
     with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
         if producing:
-            print(f'bundle={dest.parent.as_posix()}', file=out)
+            print(f'bundle={root.as_posix()}/bundle', file=out)
         print(f'wrapper={exe.as_posix()}\ncache={dest.as_posix()}', file=out)
 
 

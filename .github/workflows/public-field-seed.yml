@@ -34,6 +34,9 @@ jobs:
         run: python3 -I ci-kit/.github/checks/public_seed.py produce
       - working-directory: src
         env:
+          SCCACHE_IDLE_TIMEOUT: '0'
+          SEED_PRODUCT: fieldz
+          SEED_RUNNER: ${{ matrix.runner }}
           RUSTC_WRAPPER: ${{ steps.tools.outputs.wrapper }}
           SCCACHE_DIR: ${{ steps.tools.outputs.cache }}
           CARGO_INCREMENTAL: '0'
@@ -111,8 +114,7 @@ jobs:
           cargo tree "${target[@]}" "${packages[@]}" -e normal,build --prefix none > "$base/graph"
           if grep -Eq '^(solidcraft-(look|engine|engine-app)|fieldcraft-engine) ' "$base/graph"; then exit 1; fi
           cargo build --release "${target[@]}" -j "$jobs" --lib "${packages[@]}"
-          "$RUSTC_WRAPPER" --show-stats
-          "$RUSTC_WRAPPER" --stop-server
+          python3 -I ../ci-kit/.github/checks/public_seed.py finish
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: public-field-${{ matrix.runner }}
