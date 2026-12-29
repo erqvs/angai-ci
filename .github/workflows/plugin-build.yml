@@ -475,7 +475,7 @@ jobs:
         working-directory: src
         env:
           CI_PROFILE: ${{ inputs.ci_profile || (needs.plan.outputs.kind == 'node' && needs.plan.outputs.name) || '' }}
-          SEED_PRODUCT: ${{ steps.v.outputs.name }}
+          BUILD_PRODUCT: ${{ steps.v.outputs.name }}
           SEED_STATUS: ${{ steps.public_seed.outputs.status }}
           SEED_RESTORE_MS: ${{ steps.public_seed.outputs.restore_ms }}
           SEED_WRAPPER: ${{ steps.public_seed.outputs.wrapper }}
@@ -514,7 +514,8 @@ jobs:
             fi
           fi
           observer=; timings=
-          if [[ $SEED_PRODUCT == solidz || $SEED_PRODUCT == fieldz ]] && [ -z "$CI_PROFILE" ] && command -v node >/dev/null; then
+          # Cargo observations are independent of seed eligibility. Only engines exporting current reports opt in.
+          if [[ $BUILD_PRODUCT == solidz || $BUILD_PRODUCT == fieldz || $BUILD_PRODUCT == pcbz ]] && [ -z "$CI_PROFILE" ] && command -v node >/dev/null; then
             if timings=$(mktemp -d "$tmp/cargo-report.XXXXXXXX"); then
               run+=(CI_CARGO_TIMINGS_DIR="$timings")
               node "$CHECKS/cargo_metrics.mjs" "$timings" "$tmp/cargo-metrics.json" </dev/null >>"$log" 2>&1 & observer=$!
@@ -543,7 +544,7 @@ jobs:
             fi
             exit 1
           fi
-          if [[ $SEED_PRODUCT == solidz || $SEED_PRODUCT == fieldz ]] && [ -z "$CI_PROFILE" ]; then
+          if [[ $BUILD_PRODUCT == solidz || $BUILD_PRODUCT == fieldz ]] && [ -z "$CI_PROFILE" ]; then
             # The summary is part of the encrypted payload only. Never print compiler counters here.
             python3 -I "$CHECKS/public_seed.py" metrics "$tmp/seed-metrics.json" >>"$log" 2>&1 || :
           fi
