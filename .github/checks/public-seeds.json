@@ -1,0 +1,34 @@
+{
+  "BrookZeng2023/angai-ci": {
+    "public-field": {
+      "ubuntu-24.04": {
+        "commit": "32334e76c118eba7cc07e8fb5aa506bdc0285390",
+        "run": 52431710449,
+        "job": 162192588575,
+        "artifact": 18107927829,
+        "sha256": "803dfb955d1bf735178eb1a08aae6484acb28c8f0743917d69fd34ac89986c57",
+        "expires": "2027-01-05T02:40:28Z"
+      },
+      "windows-2022": {
+        "commit": "32334e76c118eba7cc07e8fb5aa506bdc0285390",
+        "run": 52431710449,
+        "job": 162192587972,
+        "artifact": 18109952758,
+        "sha256": "f082c9630474936a8326b4c3de27aa9a5e129a570b238c53e25acb13d7b81e21",
+        "expires": "2027-01-05T03:06:10Z"
+      }
+    }
+  },
+  "jianzhichun/angai-ci": {
+    "public-rust": {
+      "ubuntu-24.04": {
+        "commit": "73b5a7887f6fd1b38b8b82e0d7a38dd7e1ec71cd",
+        "run": 52428494385,
+        "job": 162181834866,
+        "artifact": 18108474782,
+        "sha256": "18de30e34e5c829683d42056e0132df216d91d53138ab5b6cd44318a80f0e7a7",
+        "expires": "2027-01-05T03:13:05Z"
+      }
+    }
+  }
+}

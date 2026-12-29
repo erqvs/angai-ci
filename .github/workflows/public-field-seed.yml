@@ -1,0 +1,122 @@
+name: Public Field library dependency seed
+on:
+  workflow_dispatch:
+    inputs:
+      mac_only: {type: boolean, default: false, description: 'Only build the Apple silicon seed'}
+permissions: {contents: read}
+jobs:
+  seed:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.mac_only && '["macos-15"]' || '["ubuntu-24.04","windows-2022","macos-15"]') }}
+    runs-on: ${{ matrix.runner }}
+    defaults: {run: {shell: bash}}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: ci-kit
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/checks/public_seed.py
+            /.github/workflows/public-field-seed.yml
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: tangency-labs/fieldcraft, ref: 816c23823f9033b697a283b21a0535a923a6a58e, persist-credentials: false, path: src}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: tangency-labs/solidcraft, ref: 3aa20ac35a1bfc89460ce4aa8a596d3f2159d798, persist-credentials: false, path: geometry-src}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - id: tools
+        env: {SEED_PRODUCT: fieldz, SEED_RUNNER: '${{ matrix.runner }}'}
+        run: python3 -I ci-kit/.github/checks/public_seed.py produce
+      - working-directory: src
+        env:
+          RUSTC_WRAPPER: ${{ steps.tools.outputs.wrapper }}
+          SCCACHE_DIR: ${{ steps.tools.outputs.cache }}
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: '3'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          export RUSTUP_TOOLCHAIN=1.99.1
+          base="$PWD/../fieldz-ci-build"
+          mkdir -p "$base/cargo"
+          base=$(cd "$base" && pwd -P)
+          jobs=4; target=(--frozen)
+          if [[ $RUNNER_OS == Windows ]]; then
+            base=$(cygpath -m "$base"); jobs=3; target=(--frozen --target x86_64-pc-windows-msvc)
+            export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS='-C target-feature=+crt-static'
+          fi
+          python3 -I - <<'PY'
+          from pathlib import Path
+          p = Path('Cargo.toml')
+          text = p.read_text(encoding='utf-8')
+          old = 'tag = "v0.72.0"'
+          if text.count(old) != 24:
+              raise SystemExit('unexpected public manifest')
+          p.write_text(text.replace(old, 'tag = "v0.76.0"'), encoding='utf-8')
+          curves = Path('crates/geometry/src/curves.rs')
+          text = curves.read_text(encoding='utf-8')
+          old = 'be.nurbs.clone().unwrap_or_else(|| be.curve.clone())'
+          if text.count(old) != 1:
+              raise SystemExit('unexpected public curve adapter')
+          curves.write_text(text.replace(old, 'be.nurbs.as_deref().unwrap_or(&be.curve).clone()'), encoding='utf-8')
+          PY
+          cargo metadata --format-version 1 > /dev/null
+          python3 -I - <<'PY'
+          from pathlib import Path
+          sources = {line for line in Path('Cargo.lock').read_text().splitlines()
+                     if line.startswith('source = "git+https://github.com/tangency-labs/solidcraft')}
+          if not sources or not all(s.endswith('#3aa20ac35a1bfc89460ce4aa8a596d3f2159d798"') for s in sources):
+              raise SystemExit('unexpected public geometry source')
+          import tomllib
+          with open('Cargo.lock', 'rb') as f:
+              packages = tomllib.load(f)['package']
+          for name, version in [('gpu-allocator', '0.28.0'), ('wgpu-hal', '30.0.2')]:
+              deps = next(p['dependencies'] for p in packages if p['name'] == name and p['version'] == version)
+              if 'windows 0.62.2' not in deps:
+                  raise SystemExit(f'{name}: unexpected Windows dependency')
+          PY
+          cargo vendor --locked "$base/vendor" > "$base/cargo/config.toml"
+          # The public build helpers resolve repo inputs two levels above each vendored crate.
+          python3 -I - "$base" <<'PY'
+          from pathlib import Path
+          import shutil, sys
+          root, dest = Path('../geometry-src').resolve(), Path(sys.argv[1]).resolve()
+          manifests = list(root.glob('crates/*/package-inputs.txt'))
+          if len(manifests) != 7:
+              raise SystemExit('unexpected public package input lists')
+          shutil.copyfile(root / 'Cargo.lock', dest / 'Cargo.lock')
+          shutil.copytree(root / 'xtask', dest / 'xtask')
+          for manifest in manifests:
+              for item in manifest.read_text(encoding='utf-8').splitlines():
+                  src, out = (root / item).resolve(), (dest / item).resolve()
+                  if not src.is_relative_to(root) or not out.is_relative_to(dest):
+                      raise SystemExit('unexpected public package path')
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(src, out)
+          PY
+          export CARGO_HOME="$base/cargo" CARGO_TARGET_DIR="$base/target"
+          # Select below engine: the public engine enables scripts even for a library build.
+          packages=()
+          for lib in model geometry mesh io decks solver fcm fcm-step explicit fem fv lbm parallel render spacemouse update lbm-gpu fv-gpu mesh-gpu; do
+            packages+=(-p "fieldcraft-$lib")
+          done
+          cargo tree "${target[@]}" "${packages[@]}" -e normal,build --prefix none > "$base/graph"
+          if grep -Eq '^(solidcraft-(look|engine|engine-app)|fieldcraft-engine) ' "$base/graph"; then exit 1; fi
+          cargo build --release "${target[@]}" -j "$jobs" --lib "${packages[@]}"
+          "$RUSTC_WRAPPER" --show-stats
+          "$RUSTC_WRAPPER" --stop-server
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-field-${{ matrix.runner }}
+          path: ${{ steps.tools.outputs.bundle }}
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

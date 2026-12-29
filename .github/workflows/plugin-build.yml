@@ -349,6 +349,7 @@ jobs:
     # FieldZ's engine from its private repository, built per target and delivered encrypted only (张早 12-25: the source moves to
     # jianzhichun/fieldz-fieldcraft; its installers are published privately, so the public one-day artifact is not an option). PCBZ's engine joined 12-25.
     needs: plan
+    permissions: {contents: read, actions: read}
     if: needs.plan.outputs.mode == 'sealed'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ fromJSON(inputs.timeout || '360') }}
@@ -420,6 +421,19 @@ jobs:
       - name: uv, for a Python application (as in the public job)
         if: ${{ inputs.pyapp == 'true' }}
         run: python -m pip install --disable-pip-version-check "uv==0.5.31"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262      # the checks of the result; nothing private
+        with: { sparse-checkout: .github, persist-credentials: false, path: ci-kit }
+      - name: Where the checks are
+        run: echo "CHECKS=$PWD/ci-kit/.github/checks" >> "$GITHUB_ENV"
+      - name: Restore approved public Rust seed
+        id: public_seed
+        if: (steps.v.outputs.name == 'solidz' || steps.v.outputs.name == 'fieldz') && steps.v.outputs.test == '' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          SEED_PRODUCT: ${{ steps.v.outputs.name }}
+          SEED_RUNNER: ${{ matrix.runner }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I "$CHECKS/public_seed.py" restore
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ inputs.repo }}
@@ -435,10 +449,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         if: ${{ inputs.dep2_id != '' }}
         with: { repository: "${{ inputs.dep2_repo }}", ref: "${{ inputs.dep2_ref }}", ssh-key: "${{ secrets[format('SRC_KEY_{0}', inputs.dep2_id)] }}", persist-credentials: false, fetch-depth: 1, path: dep2, show-progress: false }
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262      # the checks of the result; nothing private
-        with: { sparse-checkout: .github, persist-credentials: false, path: ci-kit }
-      - name: Where the checks are
-        run: echo "CHECKS=$PWD/ci-kit/.github/checks" >> "$GITHUB_ENV"
       - name: The Rust version asked for
         if: ${{ inputs.rust != '' }}
         env: { RUST: "${{ inputs.rust }}" }
@@ -457,16 +467,16 @@ jobs:
             fi
             n=$((n+1))
           done
-      # What is public of a build is kept for the next one (a registry entry's `cache`): the compiled crates of crates.io and of public
-      # repositories, chosen by name from cargo's own graph after the build (below). Anyone can read a public repository's cache, so nothing of the
-      # private sources goes in: not the workspace's crates, not a private dependency, not a public crate that depends on one.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         # the Go that src/go.mod names, on every runner: the Mac one failed at `go env` without this (12-26). No cache: it would outlive the run in a public repository
         if: steps.v.outputs.kind == 'go'
         with: { go-version-file: src/src/go.mod, cache: false }
       - name: Build the selected target
         working-directory: src
-        env: { CI_PROFILE: "${{ inputs.ci_profile || (needs.plan.outputs.kind == 'node' && needs.plan.outputs.name) || '' }}" }
+        env:
+          CI_PROFILE: ${{ inputs.ci_profile || (needs.plan.outputs.kind == 'node' && needs.plan.outputs.name) || '' }}
+          SEED_WRAPPER: ${{ steps.public_seed.outputs.wrapper }}
+          SEED_CACHE: ${{ steps.public_seed.outputs.cache }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$REF"
@@ -485,6 +495,21 @@ jobs:
           # no secret is in this step's environment (the deploy key lived in the checkout step only); Windows keeps its system variables
           if [ "$RUNNER_OS" = Windows ]; then run=(env CI_RAN="$RUNNER_TEMP/ci-ran" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true)
           else run=(env -i CI_RAN="$tmp/ci-ran" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true ${RUSTUP_TOOLCHAIN:+RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN"}); fi
+          # One job-local copy of the dependency graph. Windows native programs need C:/, not /c/.
+          meta="$tmp/ci-cargo-metadata.json"
+          if [ "$RUNNER_OS" = Windows ]; then meta=$(cygpath -m "$meta"); fi
+          run+=(CI_CARGO_METADATA="$meta")
+          # Only the producer uploads a cache. No remote cache credentials reach rustc or the plugin.
+          wrapper=${SEED_WRAPPER:-}; cache=${SEED_CACHE:-}
+          if [ -n "$wrapper" ] && [ -n "$cache" ]; then
+            seed=(RUSTC_WRAPPER="$wrapper" SCCACHE_DIR="$cache" SCCACHE_LOCAL_RW_MODE=READ_ONLY SCCACHE_IGNORE_SERVER_IO_ERROR=1)
+            if "${run[@]}" "${seed[@]}" "$wrapper" --start-server >>"$log" 2>&1; then
+              run+=("${seed[@]}")
+              check_hits=1
+            else
+              echo "Public cache unavailable; using normal compilation"
+            fi
+          fi
           if ! "${run[@]}" "$shell" ci/build.sh </dev/null >>"$log" 2>&1; then
             # Emit only a fixed classification, never lines from a private build.
             # ci/build.sh may name the stage it failed in: a line `ci-fail: <word>` (lowercase letters, digits, dashes; at most 40), nothing else of it is shown
@@ -503,6 +528,12 @@ jobs:
             fi
             exit 1
           fi
+          if [ "${check_hits:-}" = 1 ]; then
+            # Nothing from the private compiler log or cache keys is printed.
+            if "${run[@]}" "$wrapper" --show-stats 2>>"$log" | grep -Eq '^Cache hits[[:space:]]+[1-9][0-9]*[[:space:]]*$'; then
+              echo 'Public Rust seed hit'
+            fi
+          fi
       - name: List the dependency licenses without publishing build diagnostics
         if: steps.v.outputs.test == '' && steps.v.outputs.kind == 'rust'
         working-directory: src
@@ -516,8 +547,11 @@ jobs:
           if printf '%s' "$root" | grep -q '\.\.'; then exit 1; fi
           test -f "$root/Cargo.lock"
           py=$(command -v python3 || command -v python)
-          (cd "$root" && cargo metadata --format-version 1 --locked) > "$RUNNER_TEMP/meta.json"
-          "$py" -I "$CHECKS/licenses_rust.py" "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json
+          meta="$RUNNER_TEMP/ci-cargo-metadata.json"
+          if ! { [ -s "$meta" ] && [ ! -L "$meta" ] && "$py" -I "$CHECKS/licenses_rust.py" "$meta" ci/out/THIRD-PARTY-LICENSES.json; }; then
+            (cd "$root" && cargo metadata --format-version 1 --locked) > "$RUNNER_TEMP/meta.json"
+            "$py" -I "$CHECKS/licenses_rust.py" "$RUNNER_TEMP/meta.json" ci/out/THIRD-PARTY-LICENSES.json
+          fi
       - name: What it was built on, and whether it was started there (a Mac build; written into the delivery)
         if: steps.v.outputs.test == '' && runner.os == 'macOS'
         env: { RUNNER_LABEL: "${{ matrix.runner }}" }

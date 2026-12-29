@@ -1,0 +1,50 @@
+name: Public Rust dependency seed
+on: workflow_dispatch
+permissions: {contents: read}
+jobs:
+  seed:
+    if: github.ref == 'refs/heads/main' && github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.runner }}
+    defaults: {run: {shell: bash}}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          path: ci-kit
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/checks/public_seed.py
+            /.github/workflows/public-rust-seed.yml
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {repository: tangency-labs/solidcraft, ref: 3aa20ac35a1bfc89460ce4aa8a596d3f2159d798, persist-credentials: false, path: src}
+      - id: tools
+        env: {SEED_RUNNER: '${{ matrix.runner }}'}
+        run: python3 -I ci-kit/.github/checks/public_seed.py produce
+      - working-directory: src
+        env:
+          RUSTC_WRAPPER: ${{ steps.tools.outputs.wrapper }}
+          SCCACHE_DIR: ${{ steps.tools.outputs.cache }}
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_DEBUG: '0'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '256'
+          CARGO_PROFILE_RELEASE_INCREMENTAL: 'false'
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update
+          cargo +1.99.1 build --release --locked -j 2 -p solidcraft-cli --lib
+          "$RUSTC_WRAPPER" --show-stats
+          "$RUSTC_WRAPPER" --stop-server
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-rust-${{ matrix.runner }}
+          path: ${{ steps.tools.outputs.bundle }}
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
