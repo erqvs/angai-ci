@@ -1,4 +1,4 @@
-// Private build observations only. Parse Cargo's summary cells, never run the report's scripts.
+// Private build observations only. Parse Cargo's summary cells and JSON, never run the report's scripts.
 // Cargo 1.99.1: src/compiler/timings/report.rs (5f94df47). Machine samples are not process RSS.
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os'
 import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -16,19 +16,72 @@ export function parse(html) {
     fresh: fresh ? Number(fresh[1]) : null, dirty: dirty ? Number(dirty[1]) : null }
 }
 
+// Cargo 0.101.0 (3acc79c0c), compiler/timings/report.rs and ops/cargo_report/{timings,util}.rs.
+// Units are centisecond-rounded wall intervals, not CPU, linker or LTO measurements.
+function span(intervals) {
+  let end = 0, ticks = 0
+  for (const [a, b] of intervals.sort((x, y) => x[0] - y[0])) {
+    ticks += Math.max(0, b - Math.max(a, end))
+    end = Math.max(b, end)
+  }
+  return ticks
+}
+
+function units(html, seconds) {
+  const marker = /^const UNIT_DATA = /gm
+  const start = marker.exec(html)
+  if (!start || marker.test(html)) return null
+  const offset = start.index + start[0].length
+  const end = html.indexOf('];', offset)
+  if (end < 0) return null
+  let rows
+  try { rows = JSON.parse(html.slice(offset, end + 1)) } catch { return null }
+  if (!Array.isArray(rows)) return null
+  const bins = new Map(), rest = []
+  for (const row of rows) {
+    const { target, start, duration } = row ?? {}
+    if (typeof target !== 'string' || !Number.isFinite(start) || !Number.isFinite(duration) ||
+        start < 0 || duration < 0 || start + duration > seconds + 0.1) return null
+    const a = Math.round(start * 100), b = a + Math.round(duration * 100)
+    if (/^ [^\s"]+ "bin"$/.test(target)) {
+      if (bins.has(target) || bins.size === 2) return null
+      bins.set(target, [a, b])
+    } else rest.push([a, b])
+  }
+  if (!bins.size) return null
+  const terminal = [...bins.values()]
+  const other = span(rest), only = span([...rest, ...terminal]) - other
+  return { bins, other: other / 100, overlap: (span(terminal) - only) / 100, binOnly: only / 100 }
+}
+
 export function reports(dir) {
-  const result = []
+  const result = [], details = []
   if (!lstatSync(dir).isDirectory()) return result
   for (const name of readdirSync(dir).sort()) {
     if (!/^cargo-timing-[\w.-]+\.html$/.test(name)) continue
     const file = join(dir, name)
     const stat = lstatSync(file)
     if (!stat.isFile() || stat.size > 32 * 1024 * 1024) continue
-    const row = parse(readFileSync(file, 'utf8'))
-    if (row) result.push(row)
+    const html = readFileSync(file, 'utf8'), row = parse(html)
+    if (row) {
+      result.push(row)
+      details.push(units(html, row.seconds))
+    }
     if (result.length === 8) break
   }
-  return result
+  // A split build can put each bin in a different report. Use the same anonymous
+  // lexical slots across this batch only. Never serialize a target or a graph.
+  const names = [...new Set(details.flatMap(d => d ? [...d.bins.keys()] : []))].sort()
+  return result.map((row, i) => {
+    const d = details[i]
+    if (!d || names.length > 2) return { ...row, unitSeconds: null }
+    const duration = name => {
+      const pair = d.bins.get(name)
+      return pair ? (pair[1] - pair[0]) / 100 : null
+    }
+    return { ...row, unitSeconds: { bin1: duration(names[0]), bin2: duration(names[1]),
+      other: d.other, overlap: d.overlap, binOnly: d.binOnly } }
+  })
 }
 
 function ticks() {
@@ -50,6 +103,11 @@ async function observe(dir, dest) {
   const data = { cpus: availableParallelism(), totalBytes: totalmem(), minFreeBytes: low, samples,
     busyPercent: total > 0 && idle >= 0 && idle <= total ? Math.round(100 * (1 - idle / total)) : null,
     peakRssBytes: null, reports: reports(dir) }
+  // The sealed receiver accepts at most 1 KiB. Prefer keeping all of the old summaries.
+  if (Buffer.byteLength(JSON.stringify(data)) > 1024) {
+    for (const row of data.reports) delete row.unitSeconds
+    while (data.reports.length && Buffer.byteLength(JSON.stringify(data)) > 1024) data.reports.pop()
+  }
   writeFileSync(dest, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
 }
 

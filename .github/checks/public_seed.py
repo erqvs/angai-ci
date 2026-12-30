@@ -45,17 +45,26 @@ def workflow_hash(name):
     return digest(Path(__file__).resolve().parents[1] / 'workflows' / (name + '-seed.yml'))
 
 
-def select_pin(entries, product, runner, *, image=None):
+def pin_issues(entries, product, runner, *, image=None):
+    """Offline eligibility only. Never relax restore or infer a hit from an eligible pin."""
     name, _ = RECIPES[product]
     pin = entries.get(name, {}).get(runner)
-    if not pin or pin.get('expires', '') <= time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()):
-        return None
+    if not pin:
+        return ['absent']
+    issues = []
+    if pin.get('expires', '') <= time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()):
+        issues.append('expired')
     if pin.get('recipe') not in COMPATIBLE[name] and pin.get('recipe') != workflow_hash(name):
-        return None
+        issues.append('recipe')
     for key in ('image', 'version', 'arch'):
         if not pin.get(key) or (image is not None and pin[key] != image.get(key)):
-            return None
-    return pin
+            issues.append(key)
+    return issues
+
+
+def select_pin(entries, product, runner, *, image=None):
+    if not pin_issues(entries, product, runner, image=image):
+        return entries[RECIPES[product][0]][runner]
 
 
 def identity():
