@@ -21,6 +21,7 @@ on:
       version: { description: "the line's VERSION at line_ref", required: true }
       products: { description: "product folders under the line, comma separated", default: ".,products/amecoai", required: true }
       targets: { description: "targets, comma separated", default: "win-x64,mac-arm64", required: true }
+      gateway_profile: { description: "signed runtime gateway profile; empty keeps Bridge", default: "" }
       shell_source: { description: "compiler checkout full commit; required for direct desktop", default: "" }
       shell_win_sha256: { description: "raw Windows shell SHA-256", default: "" }
       shell_mac_sha256: { description: "raw Mac shell SHA-256", default: "" }
@@ -105,6 +106,7 @@ jobs:
       - name: Package (unsigned)
         run: |
           set -euo pipefail
+          if [ -n "${{ inputs.gateway_profile }}" ]; then export KIT_GATEWAY_PROFILE='${{ inputs.gateway_profile }}'; fi
           python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q "cryptography>=42"
           UNSIGNED=1 PYBUILD="$RUNNER_TEMP/py/bin/python" CACHE="$RUNNER_TEMP/cache" STAGE="$RUNNER_TEMP/stage" \
             SHELL_SOURCE="${{ inputs.shell_source }}" SHELL_SHA256="$SHELL_SHA256" \
