@@ -11,6 +11,7 @@ run-name: Mac DMG ${{ inputs.url }}
 on:
   workflow_dispatch:
     inputs:
+      platform_ref: { description: "Private client source revision", default: "main" }
       url: { description: "public https URL of a released <Name>-<version>-mac-arm64.zip", required: true }
       sha256: { description: "its sha256", required: true }
       probe: { description: "also open it quarantined from the zip and from the image; record Gatekeeper's answer", type: boolean, default: false }
@@ -24,7 +25,7 @@ jobs:
     env: { URL: "${{ inputs.url }}", SHA: "${{ inputs.sha256 }}" }
     steps:
       - uses: actions/checkout@v4
-        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: main, sparse-checkout: kit/release }
+        with: { repository: "${{ vars.SOURCE_REPO || format('{0}/product-shell', github.repository_owner) }}", ssh-key: "${{ secrets.SOURCE_KEY }}", persist-credentials: false, ref: "${{ inputs.platform_ref }}", sparse-checkout: kit/release }
       - name: Download the released zip and check its sha256
         run: |
           set -euo pipefail

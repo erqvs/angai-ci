@@ -183,7 +183,7 @@ def finish():
 
 def metrics(dest):
     status = os.environ.get('SEED_STATUS')
-    if status not in ('active', 'start_failed', 'no_pin'):
+    if status not in ('active', 'start_failed', 'no_pin', 'not_enabled'):
         status = 'restore_failed'
     elapsed = os.environ.get('SEED_RESTORE_MS', '')
     report = dict(status=status, restoreMs=int(elapsed) if elapsed.isdecimal() else None,

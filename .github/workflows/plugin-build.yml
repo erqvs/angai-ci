@@ -32,7 +32,7 @@ on:
       mac: { description: "the machine of mac-arm64-native, for a ci/build.sh that can also make the Apple-silicon program on an Intel Mac: apple, intel, or apple-first (an Apple one; when GitHub has none, ci.sh moves the target to Intel). Empty: what the registry says, else apple", default: "" }
       mac_image: { description: "Internal native image fallback after an unclaimed job (opt-in sealed builds only)", default: "" }
       timeout: { description: "minutes a target may take (10-360), empty: 180, an encrypted build 360", default: "" }
-      cpus: { description: "native Windows build CPU slots (1-4096 or max); empty: host default 16", default: "" }
+      cpus: { description: "native Windows CPU slots (1-4096 or max); sealed Linux Rust: 1 requests serial Cargo, otherwise unchanged", default: "" }
       memory_gb: { description: "native Windows build memory in GiB (3-4096 or max); empty: host default 48", default: "" }
       ci_run: { description: "build serial handed to ci/build.sh as $CI_RUN (digits; optional)", default: "" }
       ci_locked: { description: "1 to hand ci/build.sh $CI_LOCKED=1 (a committed lock is expected; a plugin opts in)", default: "" }
@@ -486,7 +486,9 @@ jobs:
         env:
           CI_PROFILE: ${{ inputs.ci_profile || (needs.plan.outputs.kind == 'node' && needs.plan.outputs.name) || '' }}
           BUILD_PRODUCT: ${{ steps.v.outputs.name }}
-          SEED_STATUS: ${{ steps.public_seed.outputs.status }}
+          BUILD_KIND: ${{ steps.v.outputs.kind }}
+          REQUESTED_CPUS: ${{ inputs.cpus }}
+          SEED_STATUS: ${{ steps.public_seed.outcome == 'skipped' && 'not_enabled' || steps.public_seed.outputs.status }}
           SEED_RESTORE_MS: ${{ steps.public_seed.outputs.restore_ms }}
           SEED_WRAPPER: ${{ steps.public_seed.outputs.wrapper }}
           SEED_CACHE: ${{ steps.public_seed.outputs.cache }}
@@ -508,6 +510,10 @@ jobs:
           # no secret is in this step's environment (the deploy key lived in the checkout step only); Windows keeps its system variables
           if [ "$RUNNER_OS" = Windows ]; then run=(env CI_RAN="$RUNNER_TEMP/ci-ran" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true)
           else run=(env -i CI_RAN="$tmp/ci-ran" PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PATH="$PATH" HOME="$HOME" TMPDIR="$tmp" TARGET="$target" CI_PROFILE="$CI_PROFILE" CARGO_NET_GIT_FETCH_WITH_CLI=true ${RUSTUP_TOOLCHAIN:+RUSTUP_TOOLCHAIN="$RUSTUP_TOOLCHAIN"}); fi
+          # Lower concurrency only. Never forward arbitrary inputs or raise the scheduler ceiling.
+          if [[ $RUNNER_OS == Linux && $BUILD_KIND == rust && $REQUESTED_CPUS == 1 ]]; then
+            run+=(CARGO_BUILD_JOBS=1)
+          fi
           # Match the product's existing Mach-O minimum on either Apple image.
           if [ "$TARGET" = mac-arm64-native ] && [ "$BUILD_PRODUCT" = pcbz ]; then
             run+=(MACOSX_DEPLOYMENT_TARGET=11.0)
@@ -528,8 +534,10 @@ jobs:
             fi
           fi
           observer=; timings=
-          # Cargo observations are independent of seed eligibility. Only engines exporting current reports opt in.
-          if [[ $BUILD_PRODUCT == solidz || $BUILD_PRODUCT == fieldz || $BUILD_PRODUCT == pcbz ]] && [ -z "$CI_PROFILE" ] && command -v node >/dev/null; then
+          # Observe sealed Rust Mac builds without changing seed eligibility.
+          mac_rust=false
+          if [[ $TARGET == mac-arm64-native && $BUILD_KIND == rust ]]; then mac_rust=true; fi
+          if [[ $mac_rust == true || $BUILD_PRODUCT == solidz || $BUILD_PRODUCT == fieldz || $BUILD_PRODUCT == pcbz ]] && [ -z "$CI_PROFILE" ] && command -v node >/dev/null; then
             if timings=$(mktemp -d "$tmp/cargo-report.XXXXXXXX"); then
               run+=(CI_CARGO_TIMINGS_DIR="$timings")
               node "$CHECKS/cargo_metrics.mjs" "$timings" "$tmp/cargo-metrics.json" </dev/null >>"$log" 2>&1 & observer=$!
@@ -558,7 +566,7 @@ jobs:
             fi
             exit 1
           fi
-          if [[ $BUILD_PRODUCT == solidz || $BUILD_PRODUCT == fieldz ]] && [ -z "$CI_PROFILE" ]; then
+          if [[ $mac_rust == true || $BUILD_PRODUCT == solidz || $BUILD_PRODUCT == fieldz ]] && [ -z "$CI_PROFILE" ]; then
             # The summary is part of the encrypted payload only. Never print compiler counters here.
             python3 -I "$CHECKS/public_seed.py" metrics "$tmp/seed-metrics.json" >>"$log" 2>&1 || :
           fi

@@ -3,7 +3,8 @@
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os'
 import { existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { execFile } from 'node:child_process'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export function parse(html) {
@@ -90,7 +91,29 @@ function ticks() {
     idle: list.reduce((n, c) => n + c.times.idle, 0) }
 }
 
-async function observe(dir, dest) {
+function linkObserver(python, dir) {
+  const script = fileURLToPath(new URL('./worker_links.py', import.meta.url))
+  let child
+  const result = new Promise(resolve => {
+    child = execFile(python, ['-IB', script, join(dir, 'done')], { maxBuffer: 256, windowsHide: true }, (err, stdout) => {
+      if (!err) {
+        try {
+          const { count, wallMs, longestMs } = JSON.parse(stdout)
+          if ([count, wallMs, longestMs].every(n => Number.isSafeInteger(n) && n > 0) && longestMs <= wallMs && wallMs <= 21600000)
+            return resolve({ count, wallMs, longestMs })
+        } catch {}
+      }
+      resolve(null)
+    })
+  }).catch(() => null)
+  return async () => {
+    const timer = setTimeout(() => child?.kill(), 1000)
+    try { return await result } finally { clearTimeout(timer) }
+  }
+}
+
+async function observe(dir, dest, python) {
+  const links = python ? linkObserver(python, dir) : null
   const begin = ticks(), started = performance.now()
   let low = freemem(), samples = 1
   while (!existsSync(join(dir, 'done'))) {
@@ -108,6 +131,9 @@ async function observe(dir, dest) {
     for (const row of data.reports) delete row.unitSeconds
     while (data.reports.length && Buffer.byteLength(JSON.stringify(data)) > 1024) data.reports.pop()
   }
+  const linker = links && await links()
+  if (linker && Buffer.byteLength(JSON.stringify({ ...data, observedLinkers: linker })) <= 1024)
+    data.observedLinkers = linker
   writeFileSync(dest, JSON.stringify(data), { flag: 'wx', mode: 0o600 })
 }
 
