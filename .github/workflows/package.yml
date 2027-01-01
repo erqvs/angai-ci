@@ -21,10 +21,6 @@ on:
       version: { description: "the line's VERSION at line_ref", required: true }
       products: { description: "product folders under the line, comma separated", default: ".,products/amecoai", required: true }
       targets: { description: "targets, comma separated", default: "win-x64,mac-arm64", required: true }
-      gateway_profile: { description: "signed runtime gateway profile; empty keeps Bridge", default: "" }
-      shell_source: { description: "compiler checkout full commit; required for direct desktop", default: "" }
-      shell_win_sha256: { description: "raw Windows shell SHA-256", default: "" }
-      shell_mac_sha256: { description: "raw Mac shell SHA-256", default: "" }
       shell: { description: "release of this repository with the shell binaries and SHA256SUMS (kit/release/ci.sh shell <dir>)", required: true }
 permissions: { contents: read }
 
@@ -78,38 +74,17 @@ jobs:
           key: pkg-${{ matrix.target }}-${{ hashFiles('line/pins.json', 'line/dsh-lock.json', 'line/packaging/**', 'ps/lifecycle/src/product_lifecycle/**/*.json') }}
           restore-keys: pkg-${{ matrix.target }}-
       - name: The shell binaries, checked
-        env:
-          GH_TOKEN: "${{ github.token }}"
-          SHELL_TAG: "${{ inputs.shell }}"
-          SHELL_SOURCE: "${{ inputs.shell_source }}"
-          WIN_SHA: "${{ inputs.shell_win_sha256 }}"
-          MAC_SHA: "${{ inputs.shell_mac_sha256 }}"
+        env: { GH_TOKEN: "${{ github.token }}", SHELL_TAG: "${{ inputs.shell }}" }
         run: |
           set -euo pipefail
           S=$RUNNER_TEMP/shell; mkdir -p "$S"
           gh release download "$SHELL_TAG" -R "$GITHUB_REPOSITORY" -D "$S"
           (cd "$S" && sha256sum -c SHA256SUMS) && chmod +x "$S"/product-*
-          if [ -n "$SHELL_SOURCE" ]; then
-            [ "$(git -C ps rev-parse HEAD)" = "$SHELL_SOURCE" ] || { echo 'Shell source does not match platform_ref' >&2; exit 1; }
-            case "$TARGET" in
-              win-x64) sum=$WIN_SHA; name=product-shell-win-x64.exe ;;
-              mac-arm64) sum=$MAC_SHA; name=product-shell-mac-arm64 ;;
-              mac-x64) sum=$MAC_SHA; name=product-shell-mac-x86_64 ;;
-              linux-x64) sum=; name=product-linux-host ;;
-              *) exit 1 ;;
-            esac
-            if [ "$TARGET" != linux-x64 ]; then
-              [[ $sum =~ ^[a-f0-9]{64}$ ]] && printf '%s  %s\n' "$sum" "$S/$name" | sha256sum -c --status || { echo 'Native shell digest missing' >&2; exit 1; }
-            fi
-            printf 'SHELL_SHA256=%s\n' "$sum" >> "$GITHUB_ENV"
-          fi
       - name: Package (unsigned)
         run: |
           set -euo pipefail
-          if [ -n "${{ inputs.gateway_profile }}" ]; then export KIT_GATEWAY_PROFILE='${{ inputs.gateway_profile }}'; fi
           python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q "cryptography>=42"
           UNSIGNED=1 PYBUILD="$RUNNER_TEMP/py/bin/python" CACHE="$RUNNER_TEMP/cache" STAGE="$RUNNER_TEMP/stage" \
-            SHELL_SOURCE="${{ inputs.shell_source }}" SHELL_SHA256="$SHELL_SHA256" \
             SHELL_EXE="$RUNNER_TEMP/shell/product-shell-win-x64.exe" SHELL_BIN="$RUNNER_TEMP/shell/product-shell-mac-arm64" LINUX_HOST="$RUNNER_TEMP/shell/product-linux-host" \
             ps/kit/build/package.sh "$PRODUCT" "$TARGET"
       - name: The staged tree as a tar, with its sha256 and unsigned record
